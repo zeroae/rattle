@@ -4,15 +4,13 @@ Status: Proposed
 
 `x86_64-linux` and `aarch64-linux` share one language, library and `stated_logic`. `RattleLanguage.Target` gains `arch : Arch` (`x86_64 | aarch64`), so the two targets are definitionally distinct and specs can dispatch on `⦃this_target : ThisTarget⦄`. `HostFacts` gains fact 7, `HasArch arch`, for crates whose code differs by architecture, and `library/{core,std}` pick that code with `#[cfg(target_arch = "...")]`. Each `rattle` builds and proves only for the **Build Target** that it runs on.
 
-**Open, waiting for the owner: which targets a crate with no `#![targets(...)]` line supports.** Today it is `x86_64-linux` alone, and `Edition::default_targets` promises that "a new compiler never makes an old crate claim another target". The choices are:
-
-- Every target that all its dependencies support. No x86 build breaks, and the promise is reworded.
-- Both targets, by edition 2026. This breaks the promise, and stops the x86 build of any crate with no line that depends on an x86-only one, as at least 52 of this repository's do.
-- `x86_64-linux` alone, as now. Each portable crate then lists both, which also lets its goals assume a 64-bit `usize`.
-- Both, by a new edition that portable crates opt into.
+A crate with no `#![targets(...)]` line supports every target that all its dependencies support, and both targets if it has none (the owner's decision, 2026-12-31). So every x86-64 build that works today still does, and `library/*` and other portable crates need no line.
 
 ## Considered Options
 
+- **No line means both targets, always**: stops x86-64 builds that work today, since a crate with no line may depend on an x86-only one. At least 52 of this repository's do.
+- **No line means `x86_64-linux` alone, as now**: every portable crate, `library/*` included, would have to list both. A line also lets a crate's goals assume a 64-bit `usize`, so none of them would stay ready for a 32-bit target.
+- **A new edition in which no line means both**: every portable crate would have to opt in, and one that depends on an x86-only crate would still fail there.
 - **Split `stated_logic` per target, with `Target` untouched**: the two targets would be definitionally equal, so `HasTarget` couldn't tell hosts apart, and there would be two `compiler_hashes` graphs to keep.
 - **State `std` for the build's target instead of using `HasArch`**: `std`'s contracts would no longer hold for every `ThisTarget`, which the crates above it rely on.
 - **Keep only the 272 system calls that both targets have**: breaks `std::os::linux` on x86-64, and struct sizes and `O_*` flags would still differ.
@@ -24,7 +22,7 @@ Status: Proposed
 
 - **Proving for both targets**: a portable crate's contracts and proofs are written once and checked on each host. Goals are stated for any `ThisTarget`, and the MIR is the same unless it uses something that `cfg(target_arch)` chose. No build output passes between hosts. The type check of the MIR (`TypedCrate`), the statics' first values and the verdict are stated for the host's target alone. A verdict links each crate's theorem and type check with that target's `RattleLinuxHost`.
 - **`HasArch`** (`host.target.arch ≡ arch`):
-  - Every function of a crate asks for it if the crate's `cfg` reads `target_arch`, or if the crate lists exactly one target, as fact 2 (`Has64BitPointers`) works today.
+  - Every function of a crate asks for it if the crate's `cfg` reads `target_arch`, or if its `#![targets(...)]` line lists exactly one target, as fact 2 (`Has64BitPointers`) works today.
   - So `core` has it, for `c_char`, as `std` does. That costs each of `core`'s functions a premise that none needs, since `c_char` is only an alias. `core`'s theorem then holds for one architecture, as it already does only for 64 bits.
   - Crates above `core` are unaffected. A caller sees a function's contract, and not what its proof asks of the host. The verdict checks that against the host, so it rejects a `std` that was compiled for the other target.
   - `IsX86` (`logic/swapping`) stays, for x86 `asm fn`s alone.
@@ -44,6 +42,11 @@ Status: Proposed
 - **`#![targets(...)]`**:
   - `BuildTarget` gains `AArch64Linux` (`"aarch64-linux"`, encoded as `1u8`).
   - A compiler crate lists exactly the targets whose `rattle`, or whose tests, it is built into. Of the 244 with a line, 81 outside `compiler/backend` list both. `cli/verified`, `limits/optimizing`, and `base/shallow` with its tests stay x86-only, as do the 90 of the `x86`, `quick` and `optimizing` backends. The other 69 follow [ADR-0001-006](0001-006-backend-module-layout-and-sharing-seam.md). [The audit](../research/0001-005-multi-target-linux-std-coupling.md#compiler-crates-by-target) has the derivation, and the crates that would list both but depend on an x86-only one today.
-  - `DependencyLacksTarget` checks every target that a crate lists, on any host, so a crate that lists both can't depend on a single-target one today. This ADR doesn't change that check.
-  - x86-only crates elsewhere (`examples/zlib`, `examples/ray_tracer`, those with an `asm fn`) list `x86_64-linux`.
+  - `DependencyLacksTarget` checks every target that a crate lists, on any host, so a crate that lists both can't depend on a single-target one today. This ADR doesn't change that check. A crate with no line can, and then supports that target alone.
+- **A crate with no `#![targets(...)]` line**:
+  - Its targets are those that its direct dependencies all support, which already account for theirs. If there are none, it is refused: ``error: no target is supported by all of this crate's dependencies``. No x86-64 build that works today gets that error.
+  - Its goals still have to hold for a 32-bit `usize`, as a later target may have one. So `knows_word_size` doesn't change: `are_listed` asks only whether the line is there. `HasArch` goes by the line too, and not by the targets worked out here.
+  - `Edition::default_targets` goes, since no edition fixes the targets now. Its promise at `options.rt:50`, that "a new compiler never makes an old crate claim another target", becomes: "Without the line, a crate supports every target that all its dependencies do. So a new compiler may make an old crate claim another target, but never drop one."
+  - `rattle/docs/REFERENCE.md:44` ends: "The targets so far are `x86_64-linux` and `aarch64-linux`. Without the line, a crate supports every target that all its dependencies do, but its goals have to hold for a 32-bit `usize` too." `GUIDE.md:208` says "unless the crate lists its targets".
+  - A crate that is x86-only by its own code has to list `x86_64-linux`, since only its dependencies are looked at. Each with an `asm fn` does: four in `examples/{zlib,ray_tracer}` and 11 in `tests/programs`. The crates above them need no line.
 - **Tests**: the four general tests that call `dup2` move to `dup3`. The four of raw x86 system calls (`tests/programs/linux/{exists,others,unclaimed}`, `library/std/tests/system/replies`) list `x86_64-linux`, beside new ones for AArch64.

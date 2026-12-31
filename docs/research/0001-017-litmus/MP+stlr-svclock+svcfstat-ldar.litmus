@@ -1,0 +1,11 @@
+AArch64 MP+stlr-svclock+svcfstat-ldar
+"The link count through a descriptor, in a process with threads: Linux drops its reference r to the file with a fully ordered atomic (file_ref_put) before it returns."
+{ 0:X1=x; 0:X3=k; 0:X6=l; 1:X1=x; 1:X3=k; 1:X4=b; 1:X5=r; }
+ P0           | P0.F            | P1           | P1.F               ;
+ MOV W0,#1    | MOV W7,#0       | SVC #0       | LDR W2,[X3]        ;
+ STLR W0,[X1] | MOV W8,#1       | LDAR W0,[X1] | MOV W8,#1          ;
+ SVC #0       | CASA W7,W8,[X6] |              | LDADDAL W8,W9,[X5] ;
+              | STR W8,[X3]     |              | STR W2,[X4]        ;
+              | STLR WZR,[X6]   |              | ERET               ;
+              | ERET            |              |                    ;
+exists (0:X7=0 /\ 1:X2=1 /\ 1:X0=0)

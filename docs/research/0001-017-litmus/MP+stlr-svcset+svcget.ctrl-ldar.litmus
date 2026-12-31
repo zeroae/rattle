@@ -1,0 +1,9 @@
+AArch64 MP+stlr-svcset+svcget.ctrl-ldar
+"MP+stlr-svcset+svcget-ldar for a getter that branches on what it read, as getpgid does (pid_nr_ns). ERET then orders the later load."
+{ 0:X1=x; 0:X3=k; 1:X1=x; 1:X3=k; }
+ P0           | P0.F             | P1           | P1.F        ;
+ MOV W0,#1    | MOV W8,#1        | SVC #0       | LDR W2,[X3] ;
+ STLR W0,[X1] | SWPAL W8,W7,[X3] | LDAR W0,[X1] | CBZ W2,L0   ;
+ SVC #0       | ERET             |              | L0:         ;
+              |                  |              | ERET        ;
+exists (1:X2=1 /\ 1:X0=0)

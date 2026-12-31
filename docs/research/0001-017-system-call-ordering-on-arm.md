@@ -10,7 +10,7 @@
   - Simner et al., [*Relaxed exception semantics for Arm-A (extended version)*](https://arxiv.org/abs/2412.15140), called "the paper" below. Its hardware counts are its authors', not ours.
   - `zeroae/antt-aarch64` at `09861b7` (v0.1.0), read only. "The model" below is its `AArch64User`.
 - **Tests**: [`0001-017-litmus/`](0001-017-litmus/), with `run.sh` for `herd7` and `hw.c` for real cores
-- **Status**: Facts settled. The choice in §5 is the owner's, and nothing has been filed upstream.
+- **Status**: Facts settled. The owner chose B with D (§5) on 2026-12-31, and [0001-018](0001-018-system-calls-order-memory-assumption.md) has the details. Nothing has been filed upstream.
 
 ## Answer
 
@@ -126,7 +126,11 @@ So ADR-0001-005 is right to call `clock_gettime` by `SVC` and skip the vDSO, tho
 
 ### The other calls
 
-An order between threads can be seen only if one call reads what another thread changes. A call then acts as an ordered point if the kernel takes a lock, or uses an acquire, before it reads. The model has 166 `lockless` rows for 90 calls (`External/Rows.antt`). Read from the source of the calls that Rattle can name:
+An order between threads can be seen only if one call reads what another thread changes. A call then acts as an ordered point if the kernel takes a lock, or uses an acquire, before it reads. The model has 166 `lockless` rows for 90 calls (`External/Rows.antt`).
+
+> **This list is incomplete.** It covers only `lockless` rows, and mostly the order between a caller's earlier store and what the call reads. [0001-018](0001-018-system-calls-order-memory-assumption.md) §3 adds the other side, a load that overtakes a call's answer. `newfstatat` and `statx` by path allow that, though their rows take a lock.
+
+Read from the source of the calls that Rattle can name:
 
 | Group | Calls | Order seen? | Ensured on v6.18? |
 |---|---|---|---|
@@ -186,7 +190,7 @@ MIR runs calls and `SeqCst` accesses one at a time, in one order that the trace 
 
 **An upstream rule limits A, B and C.** `antt-aarch64`'s `CONTRIBUTING.md` wants a primary source for a behavioural issue: the Arm ARM with herdtools7 for memory, and Linux v6.18 for calls. No source that we found says that a call by itself orders memory, and the paper says that it doesn't. So such a change would have to be filed as a deliberate assumption, not as a bug in the model.
 
-**Recommendation: B with D.** It is the smallest change that closes the proof as ADR-0001-005 plans it, it drops the false cache claim, and the assumption is of a kind that x86-64 already makes. Its price is a model that rules out an outcome Arm allows for a few getters. If that is too much, E keeps the model honest at the price of a premise in Rattle's own theorem.
+**Recommendation, which the owner took: B with D.** It is the smallest change that closes the proof as ADR-0001-005 plans it, it drops the false cache claim, and the assumption is of a kind that x86-64 already makes. Its price is a model that rules out an outcome Arm allows for a few getters. If that is too much, E keeps the model honest at the price of a premise in Rattle's own theorem.
 
 ## Blocker A's sources
 

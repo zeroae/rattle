@@ -1,0 +1,11 @@
+AArch64 MP+stlr-svclock+svcstat-dmb-ldar
+"MP+stlr-svclock+svcstat-ldar without the size, and with DMB ISH after the call."
+{ 0:X1=x; 0:X3=k; 0:X6=l; 1:X1=x; 1:X3=k; 1:X4=b; 1:X5=s; }
+ P0           | P0.F            | P1           | P1.F         ;
+ MOV W0,#1    | MOV W7,#0       | SVC #0       | LDAR W6,[X5] ;
+ STLR W0,[X1] | MOV W8,#1       | DMB ISH      | LDR W2,[X3]  ;
+ SVC #0       | CASA W7,W8,[X6] | LDAR W0,[X1] | STR W2,[X4]  ;
+              | STR W8,[X3]     |              | ERET         ;
+              | STLR WZR,[X6]   |              |              ;
+              | ERET            |              |              ;
+exists (0:X7=0 /\ 1:X2=1 /\ 1:X0=0)

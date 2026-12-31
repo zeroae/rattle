@@ -1,0 +1,9 @@
+AArch64 CLK+stlr-dmb-jiffies-dmb
+"CLK+stlr-jiffies (times) with DMB ISH before T0's call and after T1's."
+{ 0:X1=x; 0:X3=c; 1:X1=x; 1:X3=c; 2:X3=c; }
+ P0           | P0.F        | P1           | P1.F        | P2          ;
+ MOV W0,#1    | LDR W2,[X3] | SVC #0       | LDR W2,[X3] | MOV W0,#1   ;
+ STLR W0,[X1] | ERET        | DMB ISH      | ERET        | STR W0,[X3] ;
+ DMB ISH      |             | LDAR W0,[X1] |             |             ;
+ SVC #0       |             |              |             |             ;
+exists (0:X2=0 /\ 1:X2=1 /\ 1:X0=0)

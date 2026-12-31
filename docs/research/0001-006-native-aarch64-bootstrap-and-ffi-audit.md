@@ -224,8 +224,8 @@ Almost completely ISA-independent! Only **5 sites** reference x86-64:
 
 | Crate / File | Exact x86-64 Coupling |
 |---|---|
-| `#![targets("x86_64-linux")]` | Present on `cli/src/lib.rt:12`, `cli/bootstrap/src/main.rt:7`, `cli/rattle/src/main.rt:6`, `cli/verified/src/main.rt:10`, `cli/listing/src/main.rt:12`, `cli/header/src/lib.rt:9`. Must add `"aarch64-linux"` (per `#8`). |
-| `cli/src/arguments.rt:141, 829-830` | `--processor` accepts only `"x86-64-v3"` and `"x86-64-v4+vbmi2+vnni+vpopcntdq"` (returning a `bool` for `uses_avx512`). Needs `--target` (defaulting to host or explicit) and target-appropriate processor selection. |
+| `#![targets("x86_64-linux")]` | Present on `cli/src/lib.rt:12`, `cli/bootstrap/src/main.rt:7`, `cli/rattle/src/main.rt:6`, `cli/verified/src/main.rt:10`, `cli/listing/src/main.rt:12`, `cli/header/src/lib.rt:9`. All but `cli/verified` must add `"aarch64-linux"` ([ADR-0001-004](../adr/0001-004-multi-target-linux-std-model.md)). |
+| `cli/src/arguments.rt:141, 829-830` | `--processor` accepts only `"x86-64-v3"` and `"x86-64-v4+vbmi2+vnni+vpopcntdq"` (returning a `bool` for `uses_avx512`). Needs `--target`, which defaults to the host's target and refuses any other ([ADR-0001-004](../adr/0001-004-multi-target-linux-std-model.md)), and target-appropriate processor selection. |
 | `cli/src/messages.rt:147` | Hardcoded error string `"isn't a valid ELF executable for x86-64"`. |
 | `cli/rattle/src/proofs.rt:638`, `sources.rt:246` | Hardcoded AVX-512 verdict guidance strings. |
 | `cli/rattle/BUILD.bazel:14-15` | `o3 = True, profile = "profile.txt"` — x86-64 O3 PGO profile; AArch64 baseline builds must disable `o3`/`profile`. |

@@ -4,7 +4,7 @@
 - **Parent Map**: [Map: Verified AArch64 (aarch64-linux) backend for Rattle](https://github.com/zeroae/rattle/issues/1)
 - **Feeds into**: [ADR-0001-006](../adr/0001-006-backend-module-layout-and-sharing-seam.md), which has the decisions and their reasons
 - **Source**: this repository at `67c730803`. Paths are under `rattle/`, and "the backend" is `compiler/backend/`.
-- **Status**: Read from the source. No AnTT, no build and no Bazel was run, so what a proof or a build would do is marked as untested.
+- **Status**: Read from the source. No AnTT, no build and no Bazel was run for this note, so what a proof or a build would do is marked as untested.
 
 ## 1. The address bound
 
@@ -66,11 +66,11 @@ The trusted definitions are those in the reading order of `refinement/DETAILS.md
 - `Prunes`, `PrunesFrom` and their neighbours in `passes/prune` cite it too, and aren't trusted.
 
 **The address bound.** Of the modules that the trusted statements import, only `codegen/specs/Closed.antt:67` and `refinement/behavior/src/Budget.antt:39` have it, and neither changes. No crate that will be shared uses `Closed.antt`.
-- But AArch64's `IsBuiltFrom` needs an `IsClosed` whose statics lie below `2 ^ 48`. `Closed.antt` has 98 lines. It uses `function_constants` and `in_constants` from the x86 crate's `codegen/baseline/refinement/specs/Internal/Uses.antt`, which has 42.
+- But AArch64's `IsBuiltFrom` needs an `IsClosed` whose statics lie below `2 ^ 48`, so it gets its own. `Closed.antt` has 98 lines. It uses `function_constants` and `in_constants` from the x86 crate's `codegen/baseline/refinement/specs/Internal/Uses.antt`, which has 42.
 
-**`Named` and `Crate`** are trusted, and `driver` and `prover` need them. `Named` is a struct in `codegen/src/unit.rt`, and `Crate` a record in `codegen/specs/Crate.antt`. If they move, import lines change in `Program.antt`, `Assembled.antt` and `codegen/common/assembly/specs/Assembly.antt`.
+**`Named` and `Crate`** are trusted, and `driver` and `prover` need them. `Named` is a struct in `codegen/src/unit.rt`, and `Crate` a record in `codegen/specs/Crate.antt`. They move to `codegen_core` word for word, which changes import lines in `Program.antt`, `Assembled.antt` and `codegen/common/assembly/specs/Assembly.antt`.
 
-**The verdict's steps.** `verdict` and `conditional_verdict` in `cli/rattle/src/proofs.rt` read the crates' theorems, have AnTT check them, and hand the result to what writes the executable. `docs/THREAT_MODEL_DETAILS.md:214` lists that as trusted.
+**The verdict's steps.** `verdict` and `conditional_verdict` in `cli/rattle/src/proofs.rt` read the crates' theorems, have AnTT check them, and hand the result to what writes the executable. `docs/THREAT_MODEL_DETAILS.md:214` lists that as trusted. Both move to `cli/commands`, and each `rattle` implements the writing.
 
 ## 3. Crates by target
 
@@ -201,7 +201,7 @@ Suppose an AArch64 user runs `bazel build //compiler/cli/rattle`. **Nothing in t
 - `rattle_binary` hands the attribute to `rattle.crate`. The program depends on that, and incompatibility is transitive.
 - On x86-64 the mark changes nothing.
 - The message is Bazel's, so it doesn't name the crate to build instead.
-- This is from the rules' source and Bazel's manual. It was not run.
+- This is from the rules' source and Bazel's manual. [A toy workspace](0001-016-aarch64-test-matrix.md#8-what-bazel-does-with-a-mark) has since shown the refusal, with the chain of dependencies that leads to the mark. It hasn't been run on Rattle.
 
 ## 7. Building and installing on each host
 
@@ -216,7 +216,8 @@ What names one of these crates, and so has to choose by host:
 
 - `bootstrap/steps.sh:78,135,185,187,193,195,225`, and the stages in `bootstrap.sh`, by `uname -m`
 - `compiler/cli/BUILD.bazel:57`, the source hash. Its `select` needs both CPUs as keys, since a line that begins with `"//conditions:default"` looks like a dependency to `steps.sh`.
-- `compiler/BUILD.bazel:371,373,765,767,851,852`, `compiler/cli/tests/recursion/BUILD.bazel:16`, `bootstrap/recheck/listing.sh:17` and `tests/programs/separate/study.sh:17-18`
+- `compiler/BUILD.bazel:851,852`, in `verdicts`, by a `select()`. The lists at `:371,373` and `:765,767` name both hosts' crates instead: `proved` is a `test_suite`, which can't `select()` its tests, and `lemmas_test` only reads source files.
+- `compiler/cli/tests/recursion/BUILD.bazel:16`, `bootstrap/recheck/listing.sh:17` and `tests/programs/separate/study.sh:17-18`
 
 The linker finds `main` by the crate's name (`cli/src/steps.rt:215`). So a stage's folder has `rattle_aarch64`, which is installed as `build/rattle`. `bootstrap/image/main.rs:15` expects `rattle.imports`, so `rattle_aarch64.imports` is copied under that name.
 

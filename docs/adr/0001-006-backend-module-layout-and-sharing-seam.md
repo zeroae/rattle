@@ -6,7 +6,7 @@ To add `aarch64-linux` **Baseline Codegen** to `rattle/compiler/backend/` withou
 
 Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi-target-linux-std-model.md)). So `driver` and `cli` are shared and take the backend through a trait, each program that picks a backend is a pair of thin crates, one for each target, and no crate loads both Target Models.
 
-[The inventory](../research/0001-010-backend-sharing-inventory.md) lists the crates, modules and lines behind each point below. Three parts touch trusted text, and [wait for the owner](#waiting-for-the-owner).
+[The inventory](../research/0001-010-backend-sharing-inventory.md) lists the crates, modules and lines behind each point below. Three parts touch trusted text. The owner decided those on 2026-12-31, and each is marked below.
 
 ## Considered Options
 
@@ -27,6 +27,9 @@ Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi
 - **Share all of `passes/*`**: A baseline build runs only `Prune`. Generalizing the others would serve no AArch64 build.
 - **A new field in `Target` for the address bound, or `2 ^ 48` for both targets**: The first changes the trusted base for what `arch` already tells. The second takes from x86-64's proofs a bound that some rely on.
 - **An AArch64 sibling of `abi/tables/linking`**: `abi/tables/recipes`, which is shared, imports it. It names no table assembly and no machine, so a sibling would be a second copy of about 1,070 lines.
+- **Leave the trusted `Named` and `Crate` in x86-64's `codegen`**: No trusted file changes. But `driver` and `prover` need both, so neither could be shared, and the pairs over shared crates would fail.
+- **A target parameter in x86-64's trusted `Closed.antt`**: One copy instead of two, but it changes x86-64's trusted text.
+- **Keep `verdict` and `conditional_verdict` in each `rattle`**: About 70 lines stay where they are. But they are trusted, and there would be two copies to keep in step.
 - **Let AArch64 import `RattleThreads`, or copy `Build`, `Kernel`, `Stubs` and `Start`**: The first brings in x86-64's store buffers, and the second leaves two copies of about 1,100 lines.
 
 ## Consequences
@@ -39,6 +42,7 @@ Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi
   - The pairs are `cli/{rattle,bootstrap,listing}`, `cli/verified`, `driver/tests` and `driver/tests/{random_edits,reruns}`. AArch64's are `rattle_aarch64`, `bootstrap_aarch64`, `listing_aarch64`, `verified_aarch64`, `driver_tests_aarch64`, `random_edits_aarch64` and `reruns_aarch64`. x86-64's keep their labels, crate names and behaviour.
   - What both of a pair need goes in a shared crate, never in two copies. `cli/commands` has what the two `rattle` programs share, about 5,300 of `cli/rattle`'s 6,351 lines, with `--incremental` for both targets. `driver/tests/checks` has the test bodies.
   - Each user of a backend has a trait of its own. `codegen_core` has `driver`'s, which each `codegen` implements. `cli` has one to link, which also gives the default level and the options that a target refuses, so that `cli::arguments` never tests the target. Two small crates, `cli_x86` and `cli_aarch64`, implement that one, since `rattle`, `bootstrap` and `listing` all need it. `cli/commands` has the rest, which each `rattle` implements. The backend is an argument of the functions that build, so `Session` needn't be generic.
+  - `verdict` and `conditional_verdict` move to `cli/commands` (the owner's decision, 2026-12-31). They have AnTT check the theorems and hand the result to what writes the executable, which `docs/THREAT_MODEL_DETAILS.md` lists as trusted. Writing it is a method of the trait. Each `rattle` implements that, and the contract of its `proved.rt` still says `IsBuiltFrom`.
   - `DependencyLacksTarget` doesn't change. A shared crate lists both targets and depends on no single-target one.
   - Nothing on AArch64 replaces `build/objects`, which compiles unproved `quick` and O3 builds. A `--baseline` build links the objects that `driver` made, even with `--incremental`, and a verdict goes through `backend_aarch64`.
 - **What a user and Bazel run**:
@@ -52,6 +56,7 @@ Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi
   - It needs a proof from every crate below it: the shared ones and the AArch64 siblings, and no x86, `quick` or O3 crate. It uses `aarch64_logic`, `axioms = ["antt"]` and `baseline = True`. `cli/rattle` keeps its `proof_megabytes`.
 - **`codegen/core` and the MIR crates**:
   - `codegen_core` has all that `driver`, `prover`, `bodies`, `link/versions` and `passes/prune/pass` need of a backend: its types, such as `Unit`, `Named`, `Header` and `Signature`, and their neutral specs. The largest result in registers depends on the target: 56 bytes on x86-64, 64 on AArch64.
+  - The trusted `Named` and `Crate` move there word for word (the owner's decision, 2026-12-31). Import lines change in x86-64's trusted `Program.antt`, `Assembled.antt` and `Assembly.antt`, and the reading order in `refinement/DETAILS.md` gets the new place. No definition changes. The other trusted definitions in `Program.antt` stay, with copies in `codegen_core` that should equal them by `refl`.
   - The trusted `program_of` is fixed to x86-64, and its text stays. `codegen_core` has a `program_for` that takes the target, the limits and the calls, which should equal it by `refl`.
   - `bodies` is shared. `fallback`, `hooks` and `profile` stay x86-only, since a baseline build has nothing to fall back from, hook or profile.
   - Of the passes, only `passes/prune/{pass,theory}` and `passes/common/theory` are shared. The neutral definitions of `pruned` go to `pruned_core`, and each target keeps its own theorem. `passes/{atomics,statics,recursion,optimize,quick-specialize}` stay x86-only.
@@ -63,6 +68,7 @@ Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi
   - `runtime/config` (`base_front_logic`, re-exported from `runtime` and `runtime/aarch64`) holds the shared `RuntimeConfig` and `MAX_STACK_BYTES` types without modifying TCB `RattleBehavior.Budget.RuntimeConfig` (`uses_avx512` remains `false` on AArch64).
 - **The address bound is a function of `Target.arch`**:
   - `address_end` in `RattleFunction` gives `2 ^ 47` for x86-64 and `2 ^ 48` for AArch64, where Linux loads programs above `2 ^ 47`. It is outside the trusted base, and `Target` gains no field. The 48 lines in shared crates that bound an address all use it.
+  - AArch64's `IsBuiltFrom` has an `IsClosed` of its own, with statics below `2 ^ 48` (the owner's decision, 2026-12-31). Its `Closed.antt` is a copy of x86-64's 98 lines, with its own copy of the two definitions that those use from `Internal/Uses.antt`. x86-64's files stay as they are ([ADR-0001-007](0001-007-aarch64-trusted-theorem-specification.md)).
   - No definition that a trusted statement cites changes. `RattleBehavior.Budget.bytes_for` stays `2 ^ 47 - 8192` ([ADR-0001-007](0001-007-aarch64-trusted-theorem-specification.md)).
 - **The cap on a function's code**:
   - `MAX_A64_CODE_BYTES`, `(1 << 27) - 4` ([ADR-0001-008](0001-008-aarch64-abi-lowering-runtime-linker.md)), sits beside `MAX_OFFSET` in `compiler/limits`. The AArch64 assembler, `object`'s stubs and `link`'s check of reach all use it, and in `aarch64/assembler` it would make the last two depend on an AArch64 crate. `MAX_OFFSET` still bounds frames and recipes on both targets.
@@ -76,14 +82,3 @@ Each `rattle` builds and proves only for its host ([ADR-0001-004](0001-004-multi
   - AArch64 refinement siblings live at `refinement/model/aarch64/*` (`RattleAArch64*`), `refinement/promising/` (`RattlePromising`, the sibling DRF-RCsc ⇒ SC ⇒ MIR machine from [ADR-0001-005](0001-005-aarch64-umpromising-drf-sc-refinement.md)), `refinement/aarch64/` (`aarch64_processor`), and `refinement/linux_aarch64/` (`linux_aarch64`).
   - `compiler/BUILD.bazel` factors `base_front_logic` (truly arch-neutral, with `RattleThreadsCommon` but without `RattleThreads` and `RattleTableAssembly`), keeps `front_logic` (`base = ":base_front_logic"` + `RattleThreads` + `RattleTableAssembly`) and `backend_logic`/`logic` intact for x86-64, and adds `aarch64_front_logic` (`base = ":base_front_logic"` + `RattlePromising` + `RattleTableAssemblyAArch64`), `aarch64_backend_logic` (+ `AArch64`, `AArch64User`, `RattleAArch64*`), and `aarch64_logic` (+ `RattleMirOptimizer` and `RattlePruning`). `passes/prune/pass` and `pruned_core` use a neutral `base_pass_logic`, which adds those last two to `base_front_logic`.
   - `driver/`, `cli/` and `cli/commands` use no **Target Model** logic. x86-64's programs keep their bundles, and AArch64's use `aarch64_backend_logic` or `aarch64_logic`.
-
-## Waiting for the owner
-
-These touch the trusted base, so they are proposed here and not decided. Nothing else above depends on the second or the third.
-
-1. **`Named` and `Crate` move to `codegen_core`, word for word.** Both are on the trusted reading list of `refinement/DETAILS.md`, and `driver` and `prover` need them. Import lines change in the trusted `Program.antt`, `Assembled.antt` and `Assembly.antt`, and the list gets the new places. No definition changes. x86-64's other trusted definitions in `Program.antt` stay, with copies in `codegen_core` that should equal them by `refl`.
-   - *Alternative*: leave them in x86-64's `codegen`. Then `driver` can't be shared, and the pairs over shared crates fail.
-2. **AArch64's `IsBuiltFrom` has its own `IsClosed`, with statics below `2 ^ 48`.** x86-64's says `2 ^ 47`. AArch64's `Closed.antt` is a copy of 98 lines, and it needs its own copy of two definitions from `Internal/Uses.antt`. [ADR-0001-007](0001-007-aarch64-trusted-theorem-specification.md) doesn't have this yet.
-   - *Alternative*: give x86-64's trusted `Closed.antt` a target parameter. That leaves one copy, and changes x86-64's trusted text.
-3. **`verdict` and `conditional_verdict` move to `cli/commands`.** They have AnTT check the theorems and hand the result to what writes the executable, which `docs/THREAT_MODEL_DETAILS.md` lists as trusted. That last call becomes a method of the trait, and each `rattle` implements it in its own `proved.rt`, whose contract stays.
-   - *Alternative*: share the rest of `proofs.rt`, and keep these roughly 70 lines in each `rattle`. That leaves two copies of trusted code to keep in step.

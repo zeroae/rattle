@@ -108,7 +108,7 @@ pub record IsFair : Type 0 where
     ```
     This bakes in x86's trick of lowering `fence` to `lock add byte ptr [rsp+offset], 0` on a private stack byte (`intrinsic.rt:232-235`). On AArch64, `DMB ISH` touches **zero memory bytes**, so `Access` must gain a memory-less constructor (e.g., `fences : Access`) or `is_fence` must be parameterized/extended.
   - **Hardcoded `x86_64` sites in `RattleFunction`**:
-    - `Agreement.antt:11,97`: `x86_64.page_size` and `address + x86_64.page_size < 2 ^ 47` (AArch64 Linux 48-bit VA has `TASK_SIZE = 2^48`; keeping `< 2^47` or parameterizing by `Target`/user-space cap is trivial).
+    - `Agreement.antt:11,97`: `x86_64.page_size` and `address + x86_64.page_size < 2 ^ 47` (AArch64 Linux has `TASK_SIZE = 2^48` with a 48-bit VA, and loads position-independent programs above `2^47`, so `< 2^47` can't stay. [ADR-0001-006](../adr/0001-006-backend-module-layout-and-sharing-seam.md) makes it a function of `Target.arch`).
     - `Operations.antt:25,108-109,207-213`: `perform_local` passes `x86_64` to `perform_memory`; `perform_atomic` passes `little_endian`.
     - `Proofs/Blocks.antt:10,252-259` and `Proofs/Moves.antt:24,211`: hardcode `x86_64`.
 - **Witness-table cache (`Cache.antt:1-42`, `Simulation.antt:45-53, 195-210`)**: `by_cache` allows `reads` or `updates` on 8-byte aligned words of `image.cache_words` / `image.table_space` (outside MIR memory). On AArch64, `LDAR` (`reads`) and `CASAL`/`SWPAL` (`updates`) satisfy `is_cache_word` directly.

@@ -1,0 +1,9 @@
+AArch64 CLK+arch
+"The clock c is a location that P2 advances. Only what Arm gives: SVC, ISB, the reading, ERET. T0 reads the earlier time, T1 the later one, and T1 misses x."
+{ 0:X1=x; 0:X3=c; 1:X1=x; 1:X3=c; 2:X3=c; }
+ P0           | P0.F        | P1           | P1.F        | P2          ;
+ MOV W0,#1    | ISB         | SVC #0       | ISB         | MOV W0,#1   ;
+ STLR W0,[X1] | LDR W2,[X3] | LDAR W0,[X1] | LDR W2,[X3] | STR W0,[X3] ;
+ SVC #0       | ERET        |              | DMB ISHLD   |             ;
+              |             |              | ERET        |             ;
+exists (0:X2=0 /\ 1:X2=1 /\ 1:X0=0)

@@ -1,0 +1,14 @@
+AArch64 CLK+str-svc618
+"As CLK+stlr-svc618, but T0's store is plain."
+{ 0:X1=x; 0:X3=c; 0:X6=seq; 0:X9=sp0; 1:X1=x; 1:X3=c; 1:X6=seq; 1:X9=sp1; 2:X3=c; }
+ P0           | P0.F                | P1           | P1.F                | P2          ;
+ MOV W0,#1    | LDAR W7,[X6]     | SVC #0       | LDAR W7,[X6]     | MOV W0,#1   ;
+ STR W0,[X1]  | TBNZ W7,#0,L0       | LDAR W0,[X1] | TBNZ W7,#0,L1       | STR W0,[X3] ;
+ SVC #0       | L0: ISB             |              | L1: ISB             |             ;
+              | LDR W2,[X3]         |              | LDR W2,[X3]         |             ;
+              | EOR W8,W2,W2        |              | EOR W8,W2,W2        |             ;
+              | LDR W10,[X9,W8,SXTW] |              | LDR W10,[X9,W8,SXTW] |            ;
+              | DMB ISHLD           |              | DMB ISHLD           |             ;
+              | LDR W11,[X6]        |              | LDR W11,[X6]        |             ;
+              | ERET                |              | ERET                |             ;
+exists (0:X2=0 /\ 1:X2=1 /\ 1:X0=0)

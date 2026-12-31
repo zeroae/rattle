@@ -1,0 +1,9 @@
+AArch64 SB+stlr-svcget+svcset-ldar
+"T0 stores x and reads kernel state k with a plain load (PR_GET_DUMPABLE); T1 sets k with a full-barrier RMW, then loads x."
+{ 0:X1=x; 0:X3=k; 1:X1=k; 1:X3=x; }
+ P0            | P0.F        | P1            | P1.F               ;
+ MOV W0,#1     | LDR W2,[X3] | SVC #0        | MOV W0,#1          ;
+ STLR W0,[X1] | ERET        | LDAR W2,[X3]  | SWPAL W0,W4,[X1]   ;
+ NOP          |             |               | ERET               ;
+ SVC #0        |             |               |                    ;
+exists (0:X2=0 /\ 1:X2=0)

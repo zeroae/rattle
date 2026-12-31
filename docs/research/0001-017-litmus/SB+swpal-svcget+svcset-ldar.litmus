@@ -1,0 +1,9 @@
+AArch64 SB+swpal-svcget+svcset-ldar
+"As the first, with T0's store lowered to SWPAL."
+{ 0:X1=x; 0:X3=k; 1:X1=k; 1:X3=x; }
+ P0            | P0.F        | P1            | P1.F               ;
+ MOV W0,#1     | LDR W2,[X3] | SVC #0        | MOV W0,#1          ;
+ SWPAL W0,W5,[X1] | ERET        | LDAR W2,[X3]  | SWPAL W0,W4,[X1]   ;
+ NOP          |             |               | ERET               ;
+ SVC #0        |             |               |                    ;
+exists (0:X2=0 /\ 1:X2=0)

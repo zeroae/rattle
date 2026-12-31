@@ -55,12 +55,15 @@ All 8 owner-approved upstream items (2 Tier 0 soundness blockers from `ADR-0001-
 #### Blocker A — Write-Visibility Fairness in `AArch64User.Machine.Properties.Closed-Fair`
 - **Issue template (`CONTRIBUTING.md`):** `isa-bug.yml` / `linux-abi-bug.yml` (Memory Model + `AArch64User`).
 - **Mandatory primary sources (verified):**
-  - **Arm ARM (DDI 0487) `B2.3` (AArch64 Application Level Memory Model — Coherence & Finite-Time Observation):** Writes to Normal cacheable memory by an Observer in a Shareability domain become observed by all other Observers in the same Shareability domain in finite time; coherence defines a single total order of writes to each location.
-  - **`herdtools7` (`aarch64.cat`):** Coherence order `co` is a total order per location; in an infinite execution, a committed write cannot be passed over infinitely many times by another thread's reads (liveness counterpart to finite `co` predecessors).
+  - **Arm ARM (DDI 0487 N.a) `B2.10.1`, with `B2.4.2`:** "An Explicit Memory Write Effect to a memory location with the Normal attribute completes in finite time", and a write is complete when any read of the location in the domain gets it or a later one. *Corrected by [0001-017](0001-017-system-call-ordering-on-arm.md#blocker-as-sources): this note first cited `B2.3`, which doesn't say so.*
+  - **`herdtools7` (`aarch64.cat`):** gives a total coherence order `co` for each location. *Corrected by 0001-017: it has no liveness rule, and this note first credited it with one.*
   - **Concrete AnTT counterexample / model site:** `aarch64-user/AArch64User/Machine/Properties.antt:43-58` defines `Closed-Fair` with only `runs` (L45-47), `drains` (`prom ≡ []`, L48), `moves` (L49-53), and `delivers` (L54-58). Because `aarch64/AArch64/Machine/Memory.antt:359-375` (`stepLoad`) permits any `tread` with `max vpre (cohMax tv.coh loc) ≤ tread ≤ length m.log`, a thread executing `while LDAR(flag) == 0 {}` has a valid `Closed-Fair` infinite run with `prom ≡ []` at every step that chooses `tread = 0` forever even after `STLR flag = 1` is committed at `t = 1`.
 - **Architectural baseline & invariant check:** Strictly inside EL0 ARMv8.2-A + `FEAT_LSE` / Linux 6.18 `AArch64User`. `AArch64User.Proofs.Fair.fairRunExists` (`Fair.antt:2541`) constructs runs choosing `tread = length m.log` (the tip), so adding write-visibility fairness preserves constructive zero-axiom `FairRunExists` and `SubsetSuffices` (`Subset.antt:3040`) with `"native-extensions": ["nat"]` only.
 
 #### Blocker B — `drainMem` on `SVC` Syscall Trace Linearization (`KernelAnswer.send` & `KernelAnswer.receive`)
+
+> **Superseded in part by [0001-017](0001-017-system-call-ordering-on-arm.md).** The counterexample in the model stands, but the ground given here for the fix doesn't. A Context Synchronization Event is no memory barrier, and Arm allows a load to miss an earlier store across a system call. The fix is also incomplete, since the model answers `getpid` through `KernelAnswer.notify`. What to do instead is the owner's choice, and nothing should be filed upstream before it.
+
 - **Issue template (`CONTRIBUTING.md`):** `linux-abi-bug.yml` (`AArch64User` Linux 6.18 + Arm ARM).
 - **Mandatory primary sources (verified):**
   - **Linux v6.18 source:**
@@ -69,7 +72,7 @@ All 8 owner-approved upstream items (2 Tier 0 soundness blockers from `ADR-0001-
     - `arch/arm64/kernel/syscall.c`: `do_el0_svc` / `el0_svc_common` / `invoke_syscall`.
   - **Arm ARM (DDI 0487) + `ISA_A64_xml` (`2026-06`):**
     - `ISA_A64_xml` (`2026-06`) `svc.xml` (`A64.control.exception.SVC_EX_exception`): `AArch64_CheckForSVCTrap(imm); AArch64_CallSupervisor(imm);` — takes a synchronous exception to EL1 (`ESR_EL1.EC = 0x15`).
-    - Arm ARM DDI 0487 Context Synchronization Event rules & `B2.3`: under ARMv8.2-A (the `@zeroae/antt-aarch64` baseline, prior to ARMv8.5-A `FEAT_ExS`, and with Linux's default `SCTLR_EL1.{EIS,EOS} = 1` when `FEAT_ExS` is implemented), both exception entry (`SVC`) and exception return (`ERET`) are Context Synchronization Events (flushing the pipeline so no EL0 load after `ERET` can execute speculatively before the syscall returns).
+    - Arm ARM DDI 0487 Context Synchronization Event rules & `B2.3`: under ARMv8.2-A (the `@zeroae/antt-aarch64` baseline, prior to ARMv8.5-A `FEAT_ExS`, and with Linux's default `SCTLR_EL1.{EIS,EOS} = 1` when `FEAT_ExS` is implemented), both exception entry (`SVC`) and exception return (`ERET`) are Context Synchronization Events (~~flushing the pipeline so no EL0 load after `ERET` can execute speculatively before the syscall returns~~ — wrong, see 0001-017 §1: loads and stores may move across both).
   - **Concrete AnTT counterexample / model site:**
     - `aarch64-user/AArch64User/Machine/Step.antt:361-368` (`UserStep.svc`): requires `(get s.mem.local (Agent-thread i)).prom ≡ []` and calls `Memory-clearExcl`, without calling `drainMem`.
     - `aarch64-user/AArch64User/Machine/Step.antt:872-888` (`KernelAnswer.send` & `KernelAnswer.receive`): emit `some (request i q)` / `some (reply i q a)` on the global `World` trace and call `clearExclThreads` without calling `drainMem`.

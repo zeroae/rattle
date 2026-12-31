@@ -215,6 +215,8 @@ In `rattle/compiler/backend/codegen/baseline/src/intrinsic.rt:213-236, 304-354`:
 
 ### 5.2 Blocker B: `Locking.never` Syscalls Break MIR `seq_cst` Trace Ordering in `AArch64User@0.1.0`
 
+> The hardware side of this is in [0001-017](0001-017-system-call-ordering-on-arm.md): Arm allows the outcome below, so `AArch64User@0.1.0` isn't wrong to. `getpid` and `gettid` also answer through `KernelAnswer.notify`, and not `send`.
+
 - **Exact counterexample**:
   - Consider a verified, data-race-free 2-thread Rattle program:
     - Thread 0: `x.store(SeqCst, 1); system_call("write", fd, "A")`

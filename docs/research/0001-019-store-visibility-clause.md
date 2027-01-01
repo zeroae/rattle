@@ -131,13 +131,15 @@ None of these needs more from fairness, as far as we can see.
 
 ## 5. Together with Blocker B
 
-We applied [`0001-018-sync-views.patch`](0001-018-sync-views.patch) on top of the prototype.
+We applied [`0001-018-sync-views.patch`](0001-018-sync-views.patch) on top of the prototype. That patch doesn't have all of Blocker B: on 2027-01-01 the owner decided that `KernelAnswer.spawn`, `fork` and `forkOutside` synchronize the calling thread too, with the premise `prom ≡ []`. antt-aarch64#264 is building that part, and its branch wasn't pushed when we checked. So the results below are for the patch **without** it.
 
 - **The text merges cleanly, but the proofs don't check straight away.** In `Proofs/Visible.antt`, which is new, `extends_kernelAnswer` takes the kernel's steps apart, and three of those gain a premise. It needs five changed lines. They are in `prototype/rattle-19/with-blocker-b.patch`. The clause itself doesn't change.
 - **With those lines, all of `./check.sh` passes** on the two together: 5,626, 4,259 and 858 declarations, and 14 negative controls.
 - **The runs of §3 hold there too**, after one move of their schedule is changed. So does [`Control.antt`](0001-014-counterexamples/control/Control.antt), the control for Blocker B.
 
-Whichever change lands second has to carry the five lines. [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264) is being built now, so that will probably be this one.
+- **Argued, not checked: the part for `spawn` and `fork` changes nothing in the clause.** It raises the calling thread's views and adds a premise. It writes no store, and the clause speaks only of stores and of what a load gets. We expect `extends_kernelAnswer` to need a new pattern for each of the three, as it did for `notify`, `send` and `receive`.
+
+Whichever change lands second has to carry those lines, and has to run `./check.sh` on the two together. [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264) is being built now, so that will probably be this one.
 
 ## 6. Other wordings
 
@@ -207,6 +209,6 @@ Not filed. It rests on the wording that the owner chooses. `isa-bug.yml` fits be
 >
 > The prototype *(link `prototype/rattle-19-store-visibility`)* passes `./check.sh` with no axiom or warning, and the native `arm64` gates. `npm run test:npm` fails in Mode 2 with and without it (#263). `FairRunExists` and `SubsetSuffices` keep their statements. It adds `Proofs/Visible.antt`, and changes `Machine/Properties`, `Proofs/{Fair,Subset,Lib}` and the generated `Proofs/Unfold`.
 >
-> **Breaking**: `Closed-Fair` gains a field, so a proof that builds a fair run has to supply it. A proof that uses one gets more. It goes in 0.2.0 with #264. Whichever lands second has to adapt `extends_kernelAnswer` in `Proofs/Visible.antt`, in five lines *(link `with-blocker-b.patch`)*.
+> **Breaking**: `Closed-Fair` gains a field, so a proof that builds a fair run has to supply it. A proof that uses one gets more. It goes in 0.2.0 with #264. Whichever lands second has to adapt `extends_kernelAnswer` in `Proofs/Visible.antt`: `syncMem` in its `unfolding` line, and a new pattern for each kernel answer that gains a premise *(link `with-blocker-b.patch`, which has them for `notify`, `send` and `receive`)*.
 >
 > **Not part of this**: `Fair` in the bare-metal `AArch64.Proofs.Machine` has the same gap.

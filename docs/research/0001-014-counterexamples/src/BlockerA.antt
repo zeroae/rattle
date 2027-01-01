@@ -1,0 +1,342 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Blocker A. Thread 0 stores 1 to `x` with `STLR` and finishes the instruction. Thread 1 waits for
+-- that with `LDAR; CBZ`, and would then end the process. This file has a run from a real start of
+-- the program, fair by `Run-Fair`, in which the store is in memory from state 55 on (`landed`) and
+-- thread 1 loads 0 for ever (`stuck`). So `Total` holds for no postcondition (`notTotal`).
+
+from AArch64.Base.Address use Loc, PAddr
+from AArch64.Base.Bits use Bits, ◌#◌
+from AArch64.Base.Table use Table, ext, get, get_set_other, get_set_same, set
+from AArch64.Isa use aarch64Isa
+from AArch64.Machine.Memory use Agent-discrete, Msg, ThreadView, processor, updateCoh
+from AArch64.State.RegFile use View
+from AArch64User.Correct use Start
+use AArch64User.Exec.Load as Load
+from AArch64User.Linux.Interface use ExitStatus, interface
+from AArch64User.Linux.Kernel use linux
+from AArch64User.Linux.State use State
+from AArch64User.Machine.AddressSpace use optIsSome
+from AArch64User.Machine.Closed use Label
+from AArch64User.Machine.Interface use Event
+from AArch64User.Machine.Properties use Closed-blocked, Often, Run, Run-Fair, Total, closedLts
+from AArch64User.Machine.Step use Activity
+from AArch64User.Machine.UserMachine use Agent-thread, Thread, Threads-get, ready, seenBy
+from AArch64User.Proofs.Load use load_loaded
+from AArch64User.Proofs.Unfold use all as unfoldAll
+from Counterexamples.Setup use boot, choices, file, host, image, launch, setup
+from Counterexamples.Sound use
+    Conf, Good, Move, Views, access, and_r, at, at_add, branch, call, cloning, hereAt, labelAt,
+    logAt, logsOf, moves, plain, same, stepAt, world
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from native.List use drop, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- 0x400078  mov  x0, #0x0f00
+-- 0x40007c  movk x0, #0x5, lsl #16   ; CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM
+-- 0x400080  mov  x1, sp              ; the child may share this stack: nothing is pushed
+-- 0x400084  sub  x20, sp, #16        ; x, a word of the stack that holds 0
+-- 0x400088  mov  x8, #220            ; clone
+-- 0x40008c  svc  #0
+-- 0x400090  cbz  x0, 0x4000a0
+-- 0x400094  mov  w1, #1
+-- 0x400098  stlr w1, [x20]           ; x = 1
+-- 0x40009c  b    0x40009c
+-- 0x4000a0  ldar w2, [x20]           ; until x is not 0
+-- 0x4000a4  cbz  w2, 0x4000a0
+-- 0x4000a8  mov  x0, #0
+-- 0x4000ac  mov  x8, #94             ; exit_group
+-- 0x4000b0  svc  #0
+unfoldable pub code : List (Bits 32)
+code = [ 0xD281E000 # 32, 0xF2A000A0 # 32, 0x910003E1 # 32, 0xD10043F4 # 32, 0xD2801B88 # 32,
+    0xD4000001 # 32, 0xB4000080 # 32, 0x52800021 # 32, 0x889FFE81 # 32, 0x14000000 # 32,
+    0x88DFFE82 # 32, 0x34FFFFE2 # 32, 0xD2800000 # 32, 0xD2800BC8 # 32, 0xD4000001 # 32 ]
+
+pub loads : Load.load boot (file code) launch choices ≡ some (image code)
+unfolding unfoldAll setup code
+loads = refl
+
+unfoldable pub first : Conf
+first = record { machine = image code; world = tt; trace = [] }
+
+pub starts : Start host world (file code) launch first
+unfolding first world host boot
+starts = record {
+  machine = load_loaded boot (file code) launch choices (image code) loads;
+  world = tt;
+  trace = refl;
+}
+
+-- Thread 0 up to its endless branch, thread 1 up to its first `LDAR` (55 moves), and then one
+-- round of both loops (16 moves).
+unfoldable pub schedule : List Move
+schedule =
+    plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ call 0
+    ++ cloning
+    ++ branch 0
+    ++ plain 0
+    ++ access 0
+    ++ branch 1
+    ++ (branch 0 ++ access 1 ++ branch 1)
+
+-- No thread has come to `pc`.
+unfoldable pub notAt : ℕ → Thread interface State → Bool
+notAt pc (ready u _) = not (eqb u.pc.val pc)
+notAt _ _ = true
+
+-- The process has not ended, and thread 1 has not left its loop.
+unfoldable pub waits : Conf → Bool
+waits p =
+    notAt 0x4000A8 (Threads-get p.machine.threads 1)
+    && elim p.machine.status [ none ↦ true | some _ ↦ false ]
+
+pub goodA : Good waits schedule first
+unfolding unfoldAll setup moves code first schedule waits notAt
+goodA = record { clean = λ _. (refl, refl); views = refl; covered = refl; newest = tt }
+
+-- ## State 71 is state 55
+
+-- `x`, by its four bytes of physical memory.
+unfoldable pub x : Loc
+x = [ 281474976710400, 281474976710401, 281474976710402, 281474976710403 ]
+
+zeroCoh : (t : Table PAddr View)
+    → ((a : PAddr) → get t a ≡ 0)
+    → (loc : Loc) (a : PAddr) → get (updateCoh t loc 0) a ≡ 0
+unfolding updateCoh
+zeroCoh _ h [] a = h a
+zeroCoh t h (b ∷ rest) a =
+    zeroCoh (set ⦃d = ℕ_discrete⦄ t b (max (get t b) 0))
+      (λ c. elim (ℕ_discrete c b) [
+        | yes eq ↦ rw (eq, get_set_same ⦃d = ℕ_discrete⦄ t b (max (get t b) 0), h b) refl
+        | no ne ↦ rw (get_set_other ⦃d = ℕ_discrete⦄ t (max (get t b) 0) ne) (h c)
+      ])
+      rest a
+
+-- Three changes that leave agents 0 and 1 as they were change nothing.
+threeSets : (t : Views) (v1 v2 v3 : ThreadView)
+    → v1 ≡ get t (processor 0)
+    → v3 ≡ get t (processor 1)
+    → set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄
+        (set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄
+          (set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t (processor 0) v1)
+          (processor 1)
+          v2)
+        (processor 1)
+        v3
+      ≡ t
+threeSets t v1 v2 v3 e1 e3 =
+    let t1 = set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t (processor 0) v1 in
+    let t2 = set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t1 (processor 1) v2 in
+    ext λ ag. elim (Agent-discrete ⦃d = ℕ_discrete⦄ ag (processor 1)) [
+      | yes eq ↦ rw (eq, get_set_same ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t2 (processor 1) v3) e3
+      | no ne ↦
+          get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t2 v3 ne
+          ∙ get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t1 v2 ne
+          ∙ elim (Agent-discrete ⦃d = ℕ_discrete⦄ ag (processor 0)) [
+            | yes eq ↦
+                rw (eq, get_set_same ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t (processor 0) v1) e1
+            | no ne' ↦ get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ t v1 ne'
+          ]
+    ]
+
+unfoldable pub viewsAt : ℕ → Views
+viewsAt n = (at n schedule first).machine.mem.local
+
+cohBack : updateCoh (get (viewsAt 55) (processor 1)).coh x 0 ≡ (get (viewsAt 55) (processor 1)).coh
+unfolding unfoldAll setup moves code first schedule viewsAt
+cohBack = let t = (get (viewsAt 55) (processor 1)).coh in ext λ a. zeroCoh t (λ _. refl) x a
+
+pub back : at 71 schedule first ≡ at 55 schedule first
+unfolding unfoldAll setup moves code first schedule viewsAt x
+back =
+    let p = at 55 schedule first in
+    let views : viewsAt 71 ≡ viewsAt 55 =
+      threeSets (viewsAt 55) (get (viewsAt 71) (processor 0)) (get (viewsAt 65) (processor 1))
+        (get (viewsAt 71) (processor 1)) refl
+        (ap (λ c. record (get (viewsAt 55) (processor 1)) { coh = c }) cohBack) in
+    ap (λ v. record p { machine = record p.machine { mem = record p.machine.mem { local = v } } })
+      views
+
+-- ## The run: 55 moves, and then the same 16 for ever
+
+unfoldable pub place : ℕ → ℕ
+place t = cond (ltb t 55) t (55 + (t - 55) % 16)
+
+place_next : (t : ℕ)
+    → ((place (suc t) ≡ suc (place t)) × (place t < 70)) ⊎ ((place t ≡ 70) × (place (suc t) ≡ 55))
+unfolding place
+place_next t = grind
+
+place_hit : (t r : ℕ) → r < 16 → place (55 + 16 * t + r) ≡ 55 + r
+unfolding place
+place_hit t r h = grind
+
+unfoldable pub state : ℕ → Conf
+state t = at (place t) schedule first
+
+unfoldable pub label : ℕ → Label
+label t = labelAt (place t) schedule first
+
+rounds : length schedule ≡ 71
+unfolding moves schedule
+rounds = refl
+
+step : (t : ℕ)
+    → (closedLts aarch64Isa host.config linux world first).step (state t) (label t) (state (suc t))
+unfolding closedLts state label
+step t = elim (place_next t) [
+  | inl (e, lt) ↦ rw e (stepAt waits (place t) schedule first (omega (rounds, lt)) goodA)
+  | inr (e70, e55) ↦ rw (e70, e55, ← back) (stepAt waits 70 schedule first (omega rounds) goodA)
+]
+
+pub run : Run aarch64Isa host.config linux world first
+unfolding closedLts state at place
+run = record { run = record { state = state; label = label; start = refl; step = step } }
+
+-- Everything that has to happen again and again happens in the 16 moves: both threads commit, no
+-- promise is pending, no signal is pending, and no other thread exists.
+commit0 : (labelAt 59 schedule first).activity ≡ Activity.commit 0
+unfolding unfoldAll setup moves code first schedule
+commit0 = refl
+
+commit1 : (labelAt 65 schedule first).activity ≡ Activity.commit 1
+unfolding unfoldAll setup moves code first schedule
+commit1 = refl
+
+blocked : (i : ℕ) → Closed-blocked linux world (at 55 schedule first) (suc (suc i)) ≡ true
+unfolding unfoldAll setup moves code first schedule
+blocked _ = refl
+
+quiet0 : linux.signalPending (seenBy linux (at 55 schedule first).machine 0).kernel 0 ≡ false
+unfolding unfoldAll setup moves code first schedule
+quiet0 = refl
+
+quiet1 : linux.signalPending (seenBy linux (at 55 schedule first).machine 1).kernel 1 ≡ false
+unfolding unfoldAll setup moves code first schedule
+quiet1 = refl
+
+-- Place `55 + r` comes again after every `t`.
+again : {P : ℕ → Type 0} (r : ℕ) → r < 16 → P (55 + r) → Often λ u. P (place u)
+again {P} r h p t = (55 + 16 * t + r, omega, subst P (sym (place_hit t r h)) p)
+
+pub fair : Run-Fair run
+unfolding run state label world
+fair = record {
+  runs = λ i. runs i;
+  drains = λ i t. (t, omega, ((hereAt waits (place t) schedule first goodA).0 (Agent-thread i)).0);
+  moves = λ _ t. (t, omega, inr (inl refl));
+  delivers = λ i. delivers i;
+}
+  where
+    runs : (i : ℕ)
+        → Often λ u.
+          ((labelAt (place u) schedule first).activity ≡ Activity.commit i)
+          ⊎ (Closed-blocked linux world (at (place u) schedule first) i ≡ true)
+    runs zero =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.commit 0)
+            ⊎ (Closed-blocked linux world (at n schedule first) 0 ≡ true)}
+          4 omega (inl commit0)
+    runs (suc zero) =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.commit 1)
+            ⊎ (Closed-blocked linux world (at n schedule first) 1 ≡ true)}
+          10 omega (inl commit1)
+    runs (suc (suc i)) =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.commit (suc (suc i)))
+            ⊎ (Closed-blocked linux world (at n schedule first) (suc (suc i)) ≡ true)}
+          0 omega (inr (blocked i))
+
+    delivers : (i : ℕ)
+        → Often λ u.
+          ((labelAt (place u) schedule first).activity ≡ Activity.signal i)
+          ⊎ (linux.signalPending (seenBy linux (at (place u) schedule first).machine i).kernel i
+              ≡ false)
+          ⊎ (Closed-blocked linux world (at (place u) schedule first) i ≡ true)
+    delivers zero =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.signal 0)
+            ⊎ (linux.signalPending (seenBy linux (at n schedule first).machine 0).kernel 0 ≡ false)
+            ⊎ (Closed-blocked linux world (at n schedule first) 0 ≡ true)}
+          0 omega (inr (inl quiet0))
+    delivers (suc zero) =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.signal 1)
+            ⊎ (linux.signalPending (seenBy linux (at n schedule first).machine 1).kernel 1 ≡ false)
+            ⊎ (Closed-blocked linux world (at n schedule first) 1 ≡ true)}
+          0 omega (inr (inl quiet1))
+    delivers (suc (suc i)) =
+        again
+          {P = λ n.
+            ((labelAt n schedule first).activity ≡ Activity.signal (suc (suc i)))
+            ⊎ (linux.signalPending (seenBy linux (at n schedule first).machine (suc (suc i))).kernel
+                  (suc (suc i))
+                ≡ false)
+            ⊎ (Closed-blocked linux world (at n schedule first) (suc (suc i)) ≡ true)}
+          0 omega (inr (inr (blocked i)))
+
+-- ## The store is in memory, and thread 1 does not see it
+
+-- The log holds one message: thread 0 wrote the word 1 at `x`.
+unfoldable pub store : List (Msg ℕ)
+store = [
+  record {
+    tid = processor 0;
+    bytes = [
+      (281474976710400, 1 # 8),
+      (281474976710401, 0 # 8),
+      (281474976710402, 0 # 8),
+      (281474976710403, 0 # 8),
+    ];
+  },
+]
+
+roundLogs : logsOf (drop 55 schedule) (at 55 schedule first) ≡ same (drop 55 schedule) store
+unfolding unfoldAll setup moves code first schedule store
+roundLogs = refl
+
+pub landed : (t : ℕ) → 55 ≤ t → (run.state t).mem.log ≡ store
+unfolding run state place
+landed t h =
+    let r = (t - 55) % 16 in
+    let e : cond (ltb t 55) t (55 + r) ≡ 55 + r = grind in
+    rw (e, at_add 55 r schedule first (omega rounds))
+      (logAt store r (drop 55 schedule) (at 55 schedule first) roundLogs)
+
+pub stuck : (t : ℕ) → waits (run.state t) ≡ true
+unfolding run state
+stuck t = (hereAt waits (place t) schedule first goodA).1
+
+-- So no specification of this program can promise that it ends.
+pub notTotal : (post : Unit {0} → List (Event interface) → ExitStatus → Type 0)
+    → Total aarch64Isa host.config linux world first post
+    → ⊥
+unfolding waits optIsSome
+notTotal post total =
+    let (t, ended) = total.1 run fair in go (run.state t).machine.status (and_r _ _ (stuck t)) ended
+  where
+    go : (s : Option ExitStatus)
+        → (elim s [ none ↦ true | some _ ↦ false ]) ≡ true
+        → optIsSome s ≡ true
+        → ⊥
+    go none _ k = absurd (cc k)
+    go (some _) h _ = absurd (cc h)

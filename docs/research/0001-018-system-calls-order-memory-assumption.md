@@ -8,7 +8,7 @@
   - `zeroae/antt-aarch64` `main` at `d65f820`, read only. Line numbers below are of that commit. "The model" is its `AArch64User`.
   - Linux v6.18, commit `7d0a66e4bb90`.
   - herdtools7, `herd7` 7.59 with its default `aarch64.cat`. The tests are in [`0001-017-litmus/`](0001-017-litmus/).
-- **Status**: Decided by the owner on 2026-12-31: options B and D. Nothing has been filed upstream.
+- **Status**: Decided by the owner on 2026-12-31: options B and D. Nothing has been filed upstream. [0001-014](0001-014-antt-aarch64-compliance-audit.md) has since checked the change and corrected the draft in §6.
 
 ## Answer
 
@@ -47,7 +47,7 @@ It leaves `dcPending` alone as well. `drainMem` may clear it only because it rai
 
 ### Files
 
-We made the change in a scratch copy, to find out what it touches.
+We made the change in a scratch copy, to find out what it touches. [`0001-018-sync-views.patch`](0001-018-sync-views.patch) is that change. It applies to `d65f820` with `git apply`.
 
 | Package | File | Change |
 |---|---|---|
@@ -59,11 +59,20 @@ We made the change in a scratch copy, to find out what it touches.
 
 That is about 360 added and 140 removed lines. No statement in `Theorems` or `Properties` changes, and `Proofs/Proved` needs no edit.
 
-**Checked on the copy**: `aarch64-user` and `aarch64-demo` pass without a cache (14,293 declarations, none rejected, no axiom or warning), and so do `antt fmt --check`, `gen-unfold.py --check` and all 14 negative controls. **Not run**: `check.sh` as one run, `npm run test:npm` and the native `arm64` gates. We also haven't proved in AnTT that the change closes step 1 of ADR-0001-005.
+**Checked on the copy**, by [0001-014](0001-014-antt-aarch64-compliance-audit.md):
+
+| Check | Result |
+|---|---|
+| `./check.sh`, which uses no cache | Passes. 5,626 declarations in `aarch64`, 4,208 in `aarch64-user` and 858 in `aarch64-demo`, none rejected, no axiom or warning. All 14 negative controls are refused. |
+| `diff-harness/run.py --ci`, `a64-spec/audit.py --offline --all`, `check-uapi/run.sh`, `demo-compile/smoke-test.sh`, on native arm64 | All pass |
+| `npm run test:npm` | Fails in Mode 2, and fails in the same way without the patch. It is upstream's [#255](https://github.com/zeroae/antt-aarch64/issues/255), which comes from `@zeroae/antt@0.0.261231`. |
+| The run of §6 | Without the patch, AnTT accepts it ([`BlockerB.antt`](0001-014-counterexamples/src/BlockerB.antt)). With it, thread 1's `LDAR` may read the new value and not the old one ([`Control.antt`](0001-014-counterexamples/control/Control.antt)). |
+
+**Not done**: we haven't proved in AnTT that the change closes step 1 of ADR-0001-005.
 
 ## 2. Details that were open
 
-**Rules that stay as they are.** `noReply` and `reread` carry no event. `spawn`, `fork` and `exec` already run `drainMem`. `getModifyNotify` (719), which is new since 0.1.0, is used only as a process ends, after a drain and by a thread that never runs user code again.
+**Rules that stay as they are.** `noReply` and `reread` carry no event. `spawn`, `fork` and `exec` already run `drainMem`. `getModifyNotify` (719), which is new since 0.1.0, appends a notice as well. It is used only as a process ends (`endProcess` in `Linux/Exit.antt`), after a drain and by a thread that never runs user code again.
 
 **A `notify` that answers no call.** `KernelAnswer` is defined for any kernel interface, so `I.Notice` is abstract there. Telling Linux's `answered` from its `vdsoInterrupted` would take a new field in `Interface`, or a second request. That is more to trust, for an assumption about notices that no program can tell apart. So all of them synchronize, and the text says so.
 
@@ -184,7 +193,9 @@ Not filed. How 0.2.0 gets released is still open on the map. Upstream has blank 
 
 **Title**: `feat(aarch64-user): assume openly that a system call orders memory`
 
-> **This is a deliberate assumption, and not a bug report.** The model is faithful today. No primary source says that a system call orders memory, and the ones below say that it doesn't. We ask for the assumption because a proof that puts all system calls in one order needs it.
+> **This is a deliberate assumption, and not a bug report.** Nothing in Arm or Linux v6.18 rules out the run below, so the model is right to have it. No primary source says that a system call orders memory, and the ones below say that it doesn't. We ask for the assumption because a proof that puts all system calls in one order needs it.
+>
+> The model already assumes a part of this. Rows that aren't `Locking.never` drain before their request, and `UserStep.svc` asks for no open promise, which rules out `MP+svc-eret+addr`.
 >
 > ### What the model allows today
 >
@@ -194,25 +205,27 @@ Not filed. How 0.2.0 gets released is still open on the map. Upstream has blank 
 > - Thread 1: `getpid`, then `LDAR x`, which gives 0.
 > - Trace: `write`, then `getpid`.
 >
+> We checked this in AnTT, on 0.1.0 and on `d65f820`: a run from `Start`, of a 19-instruction program, reaches that state. *(Link `docs/research/0001-014-counterexamples` at its commit. `run.sh CHECKOUT` checks it.)* There, `write` has drained thread 0, and it is `getpid`'s `notify` that leaves thread 1's views as they were.
+>
 > A language whose semantics runs system calls and sequentially consistent accesses in one order has no such run. x86-64 doesn't either: there, a sequentially consistent store has reached memory before the call starts. No barrier in thread 1 helps in the model, since its views have nothing to raise them.
 >
 > ### What the sources say
 >
-> - **Arm ARM, DDI 0487 N.a**: `SVC` and `ERET` are Context Synchronization Events. B2.3 (p. B2-285) orders accesses after such an event only behind a `DSB`, or behind earlier reads with a control, address or pick dependency.
+> - **Arm ARM, DDI 0487 N.a**: `SVC` and `ERET` are Context Synchronization Events. B2.3 (p. B2-285) orders accesses after such an event only behind a `DSB`, or behind some earlier reads: one with a control, address or pick dependency, or one of a translation table or tag.
 > - **herdtools7, `aarch64.cat`**: allows `SB+svc-erets`, `MP+svc-eret+addr` and `MP+dmb+svc-eret`. Simner et al., [*Relaxed exception semantics for Arm-A*](https://arxiv.org/abs/2412.15140), saw the first on Cortex-A53, A72, A73 and A76.
 > - **Linux v6.18**: `el0_svc` (`arch/arm64/kernel/entry-common.c`) and `arch/arm64/kernel/syscall.c` have no barrier in the ordinary case. Some calls order memory themselves, such as `clock_gettime` through `read_seqcount_begin`. Others don't, such as `times` (`kernel/sys.c:1064`), `prctl(PR_GET_DUMPABLE)` (`kernel/sys.c:2551`), and `newfstatat` by path on its way back (`fs/stat.c:82`, `lib/lockref.c:19`).
 >
 > ### Proposed change
 >
 > 1. Add `syncMem`, which is `drainMem` without `dcCvau` and `dcPending`: it raises the thread's views to the end of the log, clears its `xclb`, and cleans no cache.
-> 2. Apply it in `KernelAnswer.send`, `receive` and `notify`, with the premise `prom ≡ []` that `drain` has. `notify` has to be there, since `getpid` and `gettid` answer through it.
+> 2. Apply it in `KernelAnswer.send`, `receive` and `notify`, with the premise `prom ≡ []` that `drain` has. `notify` has to be there, since `getpid` and `gettid` answer through it. `getModifyNotify` appends a notice too and stays as it is: only a process that is ending uses it, after a drain.
 > 3. Say that this is an assumption, in a comment at `syncMem` and a paragraph in `docs/adr/0001-008`. *(Paste the two texts of §4.)*
 >
-> A prototype on `d65f820` passes `antt check --no-cache` for `aarch64-user` and `aarch64-demo` with no axiom, and the negative controls. It changes `Machine/Step`, `Exec/Interp`, `Proofs/{Interp,Lent,Fair,Subset,Smoke}`, the generated `Proofs/Unfold`, and the demo's `ProofInfra/{Sees,Plan,Syscall}`. No headline theorem changes its statement.
+> A prototype on `d65f820` *(link `0001-018-sync-views.patch`)* passes `./check.sh` with no axiom or warning, and the four native `arm64` gates. `npm run test:npm` fails in Mode 2 with and without it (#255). With the prototype, thread 1's `LDAR` in the run above can't give 0. The prototype changes `Machine/Step`, `Exec/Interp`, `Proofs/{Interp,Lent,Fair,Subset,Smoke}`, the generated `Proofs/Unfold`, and the demo's `ProofInfra/{Sees,Plan,Syscall}`. No headline theorem changes its statement. `KernelAnswer.send`, `receive` and `notify` gain a premise, so a proof that takes those steps apart has to change.
 >
 > ### What it costs
 >
-> The model stops covering some real runs. With acquire and release accesses these are runs in which one of the calls that the paragraph lists misses or is overtaken by another thread's effect. With plain accesses they include `SB+svc-erets` for any call.
+> The model stops covering some real runs. With acquire and release accesses these are runs in which a call misses another thread's effect, or a later load overtakes the call. The paragraph lists the calls that we know of. There may be others. With plain accesses they include `SB+svc-erets` for any call.
 >
 > ### Not part of this
 >

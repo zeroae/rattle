@@ -1,0 +1,5 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- H-1: proved in this module, but private to it.
+from AArch64User.Proofs.Fair use drainAll

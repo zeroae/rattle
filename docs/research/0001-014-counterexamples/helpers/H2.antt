@@ -1,0 +1,5 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- H-2: proved in `AArch64Demo.ProofInfra.WriteSafe`, which the npm package leaves out.
+from AArch64User.Proofs.WriteSafe use aarch64Isa_writeSafe

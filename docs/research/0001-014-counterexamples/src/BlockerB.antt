@@ -1,0 +1,171 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Blocker B. Thread 0 stores 1 to `x` with `STLR` and then calls `write`. Thread 1 calls `getpid`
+-- and then loads `x` with `LDAR`. This file has a state, reached from a real start of the program,
+-- whose trace shows the whole `write` before the `getpid` (`events`), whose memory holds the store
+-- (`stored`), and in which thread 1 has loaded 0 (`loaded`).
+
+from AArch64.Base.Address use Loc, PAddr
+from AArch64.Base.Bits use ◌#◌
+from AArch64.Base.Table use Table, const, get, get_set_other, get_set_same, set
+from AArch64.Isa use aarch64Isa
+from AArch64.Machine.Memory use Msg, processor, updateCoh
+from AArch64.State.RegFile use GprMap-get, View, x2
+from AArch64User.Abi.Sysno use Sysno
+from AArch64User.Correct use Start
+use AArch64User.Exec.Load as Load
+from AArch64User.Linux.Interface use Arg, Notice, Request, interface
+from AArch64User.Linux.Kernel use linux
+from AArch64User.Linux.State use State
+from AArch64User.Machine.Interface use Event, OrError
+from AArch64User.Machine.Properties use Reachable
+from AArch64User.Machine.UserMachine use Thread, Threads-get, ready
+from AArch64User.Proofs.Load use load_loaded
+from AArch64User.Proofs.Unfold use all as unfoldAll
+from Counterexamples.ProgramB use code
+from Counterexamples.Setup use boot, choices, file, host, image, launch, setup
+from Counterexamples.Sound use
+    Bounded, Conf, Good, Move, access, at, branch, call, cloning, moves, plain, reachedAt, reads,
+    steps, turns, world
+from Prim.Native.Nat use max, ℕ, ◌≤◌
+from native.Bool use leb-eq-true_iff
+from native.Decide use ℕ_discrete
+from native.List use length
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub loads : Load.load boot (file code) launch choices ≡ some (image code)
+unfolding unfoldAll setup code
+loads = refl
+
+unfoldable pub first : Conf
+first = record { machine = image code; world = tt; trace = [] }
+
+pub starts : Start host world (file code) launch first
+unfolding first world host boot
+starts = record {
+  machine = load_loaded boot (file code) launch choices (image code) loads;
+  world = tt;
+  trace = refl;
+}
+
+-- Thread 0 up to its `STLR`, with the `clone` on the way (50 moves).
+unfoldable pub storing : List Move
+storing =
+    plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ plain 0
+    ++ call 0
+    ++ cloning
+    ++ branch 0
+    ++ plain 0
+    ++ access 0
+
+-- Its `write`: the fourth move of the kernel reads the buffer, the seventh drains the thread, the
+-- ninth sends the request and the tenth gets the reply.
+unfoldable pub writing : List Move
+writing = plain 0 ++ plain 0 ++ plain 0 ++ plain 0 ++ call 0 ++ [ steps 0, steps 0, steps 0,
+    reads 0, steps 0, steps 0, turns 0 0, steps 0, steps 0, steps 0, steps 0, steps 0, steps 0 ]
+
+-- Thread 1: its branch, `getpid`, whose third move tells the world, and then the `LDAR`.
+unfoldable pub reading : List Move
+reading =
+    branch 1
+    ++ plain 1
+    ++ call 1
+    ++ [ steps 1, steps 1, steps 1, steps 1, steps 1, steps 1 ]
+    ++ access 1
+
+unfoldable pub schedule : List Move
+schedule = storing ++ writing ++ reading
+
+-- The store leaves thread 0 no view above 1, the length of the log.
+cohMost : (t : Table PAddr View)
+    → ((a : PAddr) → get t a ≤ 1)
+    → (loc : Loc) (a : PAddr) → get (updateCoh t loc 1) a ≤ 1
+unfolding updateCoh
+cohMost _ h [] a = h a
+cohMost t h (b ∷ rest) a =
+    cohMost (set ⦃d = ℕ_discrete⦄ t b (max (get t b) 1))
+      (λ c. elim (ℕ_discrete c b) [
+        | yes eq ↦ rw (eq, get_set_same ⦃d = ℕ_discrete⦄ t b (max (get t b) 1)) (omega (h b))
+        | no ne ↦ rw (get_set_other ⦃d = ℕ_discrete⦄ t (max (get t b) 1) ne) (h c)
+      ])
+      rest a
+
+-- `x`, by its four bytes of physical memory.
+unfoldable pub x : Loc
+x = [ 281474976710400, 281474976710401, 281474976710402, 281474976710403 ]
+
+mayRead : Bounded (at 73 schedule first).machine 0
+unfolding unfoldAll setup moves code first storing writing reading schedule x
+mayRead a =
+    let least : get (updateCoh (const 0) x 1) a ≤ 1 = cohMost (const 0) (λ _. omega) x a in
+    (leb-eq-true_iff (max (get (updateCoh (const 0) x 1) a) 0) 1).1 (omega least)
+
+goodB : Good (λ _. true) schedule first
+unfolding unfoldAll setup moves code first storing writing reading schedule
+goodB = record { clean = λ _. (refl, refl); views = refl; covered = refl; newest = (mayRead, tt) }
+
+-- ## The state after all moves
+
+unfoldable pub last : Conf
+last = at (length schedule) schedule first
+
+pub reached : Reachable aarch64Isa host.config linux world first last
+unfolding last
+reached = reachedAt (λ _. true) (length schedule) schedule first omega goodB
+
+-- What `write(1, "\1", 1)` asks of the world.
+abbrev pub writes : Request
+writes =
+    Request.syscall Sysno.write [ Arg.value (1 # 64), Arg.input [ 1 # 8 ], Arg.value (1 # 64) ]
+      false
+
+-- The world has answered thread 0's `write` before thread 1's `getpid` shows.
+pub events : last.trace ≡ [ Event.reply 0 Request.threadId (OrError.ok (101 # 64)),
+    Event.notice 0 (Notice.started 1 (101 # 64)), Event.request 0 writes,
+    Event.reply 0 writes (record { result = 1 # 64; outputs = []; signal = none }),
+    Event.notice 1 (Notice.answered Sysno.getpid (100 # 64)) ]
+unfolding unfoldAll setup moves code first storing writing reading schedule last
+events = refl
+
+-- The store was in the log before the request.
+unfoldable pub store : List (Msg ℕ)
+store = [
+  record {
+    tid = processor 0;
+    bytes = [
+      (281474976710400, 1 # 8),
+      (281474976710401, 0 # 8),
+      (281474976710402, 0 # 8),
+      (281474976710403, 0 # 8),
+    ];
+  },
+]
+
+pub storedFirst :
+    ((at 50 schedule first).mem.log ≡ store)
+    × ((at 50 schedule first).trace ≡ [ Event.reply 0 Request.threadId (OrError.ok (101 # 64)),
+        Event.notice 0 (Notice.started 1 (101 # 64)) ])
+unfolding unfoldAll setup moves code first storing writing reading schedule store
+storedFirst = (refl, refl)
+
+pub stored : last.mem.log ≡ store
+unfolding unfoldAll setup moves code first storing writing reading schedule last store
+stored = refl
+
+-- `pc` and `x2` of a thread between two instructions.
+unfoldable pub pcAndX2 : Thread interface State → Option (ℕ × ℕ)
+pcAndX2 (ready u _) = some (u.pc.val, (GprMap-get u.gpr x2).val)
+pcAndX2 _ = none
+
+-- Thread 1 stands after its `LDAR`, which gave 0.
+pub loaded : pcAndX2 (Threads-get last.machine.threads 1) ≡ some (0x4000C0, 0)
+unfolding unfoldAll setup moves code first storing writing reading schedule last pcAndX2
+loaded = refl

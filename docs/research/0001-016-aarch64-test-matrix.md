@@ -4,6 +4,7 @@
 - **Parent Map**: [Map: Verified AArch64 (aarch64-linux) backend for Rattle](https://github.com/zeroae/rattle/issues/1)
 - **Feeds into**: [ADR-0001-010](../adr/0001-010-aarch64-ci-test-matrix-and-budgets.md), which has the decisions and their reasons
 - **Source**: this repository at `27c96224b`. Paths are under `rattle/`.
+- **Outside sources**: Linux v6.18 and glibc 2.39 and 2.42, for the facts about arm64 in [section 2.1](#21-sources-for-the-facts-about-arm64)
 - **Status**: The counts come from `bazel query` on Bazel 9.3.1 and from a search of the source. Section 8 was run in a toy workspace. No Rattle target was built, and no test here has run on AArch64.
 
 ## 1. Counts
@@ -53,6 +54,16 @@ On x86-64 each of these keeps the steps and the values that it has today.
 | `tests/ffi/wide_results/wide.c` | Tests both sides of 56 bytes, the most that x86-64 returns in registers | Add 64 and 65 bytes for AArch64's limit |
 | `tools/float-constants` | `o3 = True`, only for speed | Baseline on AArch64, by a `select()` |
 | `program_test` in `tests/defs.bzl` | Makes `.o3`, `.o3_crates` and `.baseline` twins | Mark all three x86-only |
+
+### 2.1 Sources for the facts about arm64
+
+Linux is v6.18. glibc is 2.39 and 2.42, which agree.
+
+| Fact | Source |
+|---|---|
+| `O_DIRECT` is `0o200000`, and `0o40000` is `O_DIRECTORY` | `arch/arm64/include/uapi/asm/fcntl.h:25`, `:23`. The generic header has the two the other way round (`include/uapi/asm-generic/fcntl.h:47`, `:53`). |
+| A process gets 48-bit addresses | `DEFAULT_MAP_WINDOW_64` is `1 << VA_BITS_MIN` (`arch/arm64/include/asm/processor.h:55`). With 4 KiB pages `VA_BITS_MIN` is 48, on a kernel built for 48 bits and on one for 52 (`arch/arm64/include/asm/memory.h:56-64`). A 52-bit kernel goes higher only for an `mmap` whose hint is above 48 bits (`processor.h:97`; `Documentation/arch/arm64/memory.rst:77-87`). A kernel can also be built for 39 bits (`arch/arm64/Kconfig:1401`), which the Target Model leaves out. |
+| glibc refuses a thread stack of less than 131,072 bytes | `PTHREAD_STACK_MIN` is 131,072 in `sysdeps/unix/sysv/linux/aarch64/bits/pthread_stack_min.h:22`, and 16,384 for most targets (`sysdeps/unix/sysv/linux/bits/pthread_stack_min.h:20`). `pthread_attr_setstacksize` returns `EINVAL` below it (`nptl/pthread_attr_setstacksize.c:36`, and `check_stacksize_attr` in `sysdeps/nptl/pthreadP.h`). On an arm64 host with glibc 2.39, 32,768 gave `EINVAL` and 131,072 was accepted. |
 
 ## 3. x86-only
 

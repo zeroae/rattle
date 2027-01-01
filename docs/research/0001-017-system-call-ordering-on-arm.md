@@ -2,7 +2,7 @@
 
 - **Ticket**: [Establish whether Arm lets a thread miss an earlier store after a system call (Blocker B)](https://github.com/zeroae/rattle/issues/17)
 - **Parent Map**: [Map: Verified AArch64 (aarch64-linux) backend for Rattle](https://github.com/zeroae/rattle/issues/1)
-- **Bears on**: [ADR-0001-005](../adr/0001-005-aarch64-umpromising-drf-sc-refinement.md), notes [0001-004](0001-004-concurrency-refinement-vs-umpromising.md) §5.2, [0001-014](0001-014-antt-aarch64-compliance-audit.md) §2.1, [0001-015](0001-015-refinement-model-aarch64-bridge-lemmas.md) B-A and B-B
+- **Bears on**: [ADR-0001-005](../adr/0001-005-aarch64-umpromising-drf-sc-refinement.md), notes [0001-004](0001-004-concurrency-refinement-vs-umpromising.md) §5.2, [0001-014](0001-014-antt-aarch64-compliance-audit.md), [0001-015](0001-015-refinement-model-aarch64-bridge-lemmas.md) B-A and B-B
 - **Sources**:
   - Arm ARM, DDI 0487 **N.a** (2026). Sections and pages below are of that issue.
   - herdtools7, tag `ArmARM-N.a-concurrency` (`d23efd27bbd1`), `herd/libdir/aarch64.cat` and `aarch64hwreqs.cat`. The tests ran in `herd7` 7.59, whose own copies of these two files are the same.
@@ -14,7 +14,7 @@
 
 ## Answer
 
-**Yes, Arm lets it.** A thread that has just made a system call may still read a value older than a store that another thread made before its own earlier call. `SVC` and `ERET` are Context Synchronization Events, but such an event is no memory barrier. ADR-0001-005 and note 0001-014 give that as the ground for Blocker B, and it doesn't support it.
+**Yes, Arm lets it.** A thread that has just made a system call may still read a value older than a store that another thread made before its own earlier call. `SVC` and `ERET` are Context Synchronization Events, but such an event is no memory barrier. ADR-0001-005 and note 0001-014 gave that as the ground for Blocker B when this note was written, and it doesn't support it.
 
 What follows for the planned fix, `drainMem` at `KernelAnswer.send` and `KernelAnswer.receive`:
 
@@ -167,11 +167,11 @@ So it is too strong, though less often than the architecture alone suggests.
 
 In `Linux/Syscalls.antt:144-145` the model answers `getpid` and `gettid` itself, by `KernelReq.notify (Notice.answered …)`. The step for it, `KernelAnswer.notify` (`Machine/Step.antt:870`), leaves memory as it is, and so do `sched_yield` and `rt_sigprocmask`. Rattle's `add_event` (`rattle/compiler/backend/refinement/linux/specs/Observe.antt`) turns the notices of `getpid`, `gettid` and `rt_sigprocmask` into a request and a reply in the trace.
 
-So with a drain only at `send` and `receive`, the example in 0001-004 §5.2 and 0001-014 still goes through: `STLR x=1; write` ‖ `getpid; LDAR x`, with `x=0`. Any fix that synchronizes at trace events has to cover `notify` too. We found this by reading, not by a proof in AnTT.
+So with a drain only at `send` and `receive`, the example in 0001-004 §5.2 and 0001-014 still goes through: `STLR x=1; write` ‖ `getpid; LDAR x`, with `x=0`. Any fix that synchronizes at trace events has to cover `notify` too. We found this by reading. [`BlockerB.antt`](0001-014-counterexamples/src/BlockerB.antt) has since shown in AnTT that the model has this run, with `getpid` answered by `notify`.
 
 ## 5. Ways to close the proof
 
-MIR runs calls and `SeqCst` accesses one at a time, in one order that the trace shows. Step 1 of ADR-0001-005 therefore needs a rule that ties the order of calls to the order of atomic accesses. "TCB" is what a reader has to trust: the model, the theorem's statement, and MIR. The second column is our reading of the plan. None of these has been tried in AnTT.
+MIR runs calls and `SeqCst` accesses one at a time, in one order that the trace shows. Step 1 of ADR-0001-005 therefore needs a rule that ties the order of calls to the order of atomic accesses. "TCB" is what a reader has to trust: the model, the theorem's statement, and MIR. The second column is our reading of the plan. None of these had been tried in AnTT when this was written. B has since been ([0001-018](0001-018-system-calls-order-memory-assumption.md) §1).
 
 | | Option | Closes the proof? | Cost | Effect on the TCB |
 |---|---|---|---|---|
@@ -194,7 +194,7 @@ MIR runs calls and `SeqCst` accesses one at a time, in one order that the trace 
 
 ## Blocker A's sources
 
-Note 0001-014 rests Blocker A on `aarch64.cat` ("liveness counterpart to finite `co` predecessors") and on "Arm ARM `B2.3`".
+When this note was written, 0001-014 rested Blocker A on `aarch64.cat` ("liveness counterpart to finite `co` predecessors") and on "Arm ARM `B2.3`".
 
 - **`aarch64.cat` has no such rule.** Neither it nor `aarch64hwreqs.cat` speaks of liveness, fairness or finite time, and herd looks only at finite runs. It gives a coherence order, and nothing about when a store is seen.
 - **The Arm ARM does have it, elsewhere.** B2.10.1 (p. B2-331): "An Explicit Memory Write Effect to a memory location with the Normal attribute completes in finite time." By B2.4.2 (p. B2-298), a write is complete when any read of the location, by any observer in the domain, gets that write or a later one.

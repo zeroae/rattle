@@ -4,11 +4,17 @@
 - **Parent Map**: [Map: Verified AArch64 (aarch64-linux) backend for Rattle](https://github.com/zeroae/rattle/issues/1)
 - **Feeds into**: [ADR-0001-006](../adr/0001-006-backend-module-layout-and-sharing-seam.md), which has the decisions and their reasons
 - **Source**: this repository at `67c730803`. Paths are under `rattle/`, and "the backend" is `compiler/backend/`.
+- **Outside sources**: Linux v6.18, for where it loads programs (section 1)
 - **Status**: Read from the source. No AnTT, no build and no Bazel was run for this note, so what a proof or a build would do is marked as untested.
 
 ## 1. The address bound
 
-x86-64's user addresses end at `2 ^ 47`, and AArch64's at `2 ^ 48`. Linux on arm64 loads position-independent executables above `2 ^ 47`: `ELF_ET_DYN_BASE` is `0xAAAAAAAAA000` in `aarch64-user/AArch64User/Proofs/Proved.antt:238`.
+x86-64's user addresses end at `2 ^ 47`, and AArch64's at `2 ^ 48`. With 4 KiB pages, Linux v6.18 on arm64 gives a process `2 ^ 48` bytes of addresses (`DEFAULT_MAP_WINDOW_64`, `arch/arm64/include/asm/processor.h:55`, and `memory.h:56-64`), and loads position-independent executables above `2 ^ 47`. There are two kinds:
+
+- **With no interpreter, as Rattle's are** (`is_static`, `link/specs/Loading.antt:31`). Linux maps the file as `mmap` would (`fs/binfmt_elf.c:1146-1175`), so at the highest room below `mmap_base`. That lies below `2 ^ 48` by the stack's limit, at least 128 MiB, and a random offset of less than `2 ^ 45` (`mm/util.c:434-462`). It is below `2 ^ 47` only if the stack's limit is many TiB, or is unlimited, in which case Linux starts at a quarter of the space (`mm/util.c:472-473`).
+- **With an interpreter.** Linux adds a random offset to `ELF_ET_DYN_BASE` (`fs/binfmt_elf.c:1138-1145`), which is two thirds of the space (`arch/arm64/include/asm/elf.h:133`). The model has it as `0xAAAAAAAAA000` (`aarch64-user/AArch64User/Abi/Limits.antt:20`). For a file of the first kind, only the `brk` area goes there (`fs/binfmt_elf.c:1326`).
+
+On an arm64 host with Linux 6.17, three runs of a static PIE and three of an ordinary one all had their code above `2 ^ 47`.
 
 `2 ^ 48` is also the most that the witness tables can take. `abi/tables/model/src/Format.antt` keeps a depth above it (`depth_unit = 2 ^ 48`).
 

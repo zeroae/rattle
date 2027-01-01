@@ -1,0 +1,45 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The run of `BlockerB` up to thread 1's `LDAR`, on a model with
+-- `docs/research/0001-018-sync-views.patch`. There the load may give the new value, and not the old
+-- one. Without the patch it may give both, so `onlyNew` is rejected.
+
+from AArch64.Isa use aarch64Isa
+from AArch64User.Exec.Interp use UserMachineAction, UserOracle-default, next
+from AArch64User.Linux.Interface use KernelChoice-discrete, Request-discrete
+from AArch64User.Linux.Kernel use linux
+from AArch64User.Proofs.Unfold use all as unfoldAll
+from Counterexamples.ProgramB use code
+from Counterexamples.Setup use Machine, go, host, image, setup
+from Prim.Native.Nat use suc, zero, ℕ
+from std.Bool use Bool, false, true
+from std.List use []
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- `n` steps of thread `i`.
+unfoldable pub many : (n i : ℕ) → Option Machine → Option Machine
+many zero _ s = s
+many (suc n) i s =
+    many n i (elim s [ none ↦ none | some x ↦ elim (go x i) [ none ↦ none | some r ↦ some r.1 ] ])
+
+-- Thread 0 has taken its 83 steps, past the reply to `write`, and thread 1 the 23 before its load.
+unfoldable pub before : Option Machine
+before = many 23 1 (many 83 0 (some (image code)))
+
+-- Whether the load may read at time `t` of the log: 0 is the start, and 1 is thread 0's store.
+unfoldable pub mayReadAt : ℕ → Bool
+mayReadAt t = elim before [
+  | none ↦ false
+  | some s ↦
+      elim (next aarch64Isa host.config linux s
+        (UserMachineAction.execute 1 (record UserOracle-default { tread = t }) [])) [
+          | none ↦ false
+          | some _ ↦ true
+        ]
+]
+
+pub onlyNew : (mayReadAt 1 ≡ true) × (mayReadAt 0 ≡ false)
+unfolding unfoldAll setup code many before mayReadAt
+onlyNew = (refl, refl)

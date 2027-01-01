@@ -5,7 +5,7 @@
 - **Builds on**: [0001-004](0001-004-concurrency-refinement-vs-umpromising.md) §5.1, [0001-014](0001-014-antt-aarch64-compliance-audit.md) §2 and §3, [0001-017](0001-017-system-call-ordering-on-arm.md)
 - **Prototype**: branch [`prototype/rattle-19-store-visibility`](https://github.com/zeroae/antt-aarch64/tree/prototype/rattle-19-store-visibility) of `zeroae/antt-aarch64`, at `c1f9870`, from `main` at `d65f820`. Paths below without a repository are in it.
 - **Sources**: Arm ARM DDI 0487 N.a, read in the PDF. Page numbers are its own.
-- **Status**: Proposed. The clause is a trusted definition, so its final wording is for the owner, who hasn't settled it yet. Nothing has been filed upstream.
+- **Status**: Settled. The owner chose the wording of §1 (option A of §6) on 2027-01-01. It is filed upstream as [antt-aarch64#274](https://github.com/zeroae/antt-aarch64/issues/274), which antt-aarch64#264 blocks.
 
 ## Answer
 
@@ -136,16 +136,17 @@ We applied [`0001-018-sync-views.patch`](0001-018-sync-views.patch) on top of th
 - **The text merges cleanly, but the proofs don't check straight away.** In `Proofs/Visible.antt`, which is new, `extends_kernelAnswer` takes the kernel's steps apart, and three of those gain a premise. It needs five changed lines. They are in `prototype/rattle-19/with-blocker-b.patch`. The clause itself doesn't change.
 - **With those lines, all of `./check.sh` passes** on the two together: 5,626, 4,259 and 858 declarations, and 14 negative controls.
 - **The runs of §3 hold there too**, after one move of their schedule is changed. So does [`Control.antt`](0001-014-counterexamples/control/Control.antt), the control for Blocker B.
-
 - **Argued, not checked: the part for `spawn` and `fork` changes nothing in the clause.** It raises the calling thread's views and adds a premise. It writes no store, and the clause speaks only of stores and of what a load gets. We expect `extends_kernelAnswer` to need a new pattern for each of the three, as it did for `notify`, `send` and `receive`.
 
-Whichever change lands second has to carry those lines, and has to run `./check.sh` on the two together. [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264) is being built now, so that will probably be this one.
+Whichever change lands second has to carry those lines, and has to run `./check.sh` on the two together. [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264) lands first, so that is the clause's change, antt-aarch64#274.
 
 ## 6. Other wordings
 
+**The owner chose A on 2027-01-01**, with E and G as the alternatives they looked at.
+
 | | Wording | What it lets through or rules out | Verdict |
 |---|---|---|---|
-| **A** | **As in §1** | Rules out only runs in which endlessly many loads miss one finished store | **Recommended** |
+| **A** | **As in §1** | Rules out only runs in which endlessly many loads miss one finished store | **Chosen** |
 | B | Each thread's *views* pass each finished store sooner or later, unless the thread is blocked (the first sketch in 0001-004) | **Rules out a run that Arm allows**: a thread that runs on and never loads the address again. `notFloor` proves it. | No |
 | C | Sooner or later each load reads at a time at or after the end of the log at `t` (the second sketch in 0001-004) | Rules out loads that got the right store: that time is a choice inside a step, and appears in no state or label. It would have to be added to the machine. | No |
 | D | A thread that loads a byte again and again sees each finished store at some point | The same runs as E, by classical logic | No. It gives no bound, so Rattle can't use it (§4). |
@@ -153,7 +154,7 @@ Whichever change lands second has to carry those lines, and has to run `./check.
 | F | As A, for all stores in the log, open promises too | The same as A, because of `drains` | No. It reads as if Arm promised something of a store that hasn't been made yet. |
 | G | As A, and also for what the kernel reads for a system call, such as a futex word | Rules out a little more: a kernel that misses a finished store for ever | No. It needs the kernel's address translation inside a trusted definition, and Rattle doesn't need it. |
 
-**G is the one real choice of scope.** Linux reads the user's memory with Arm's own load and atomic instructions, so the rule holds for them too, and A claims less than is true. The model drains a thread's views before most of these reads. A can be widened later, and no proof that uses it would break.
+**G is the one real choice of scope.** Linux reads the user's memory with Arm's own load and atomic instructions, so the rule holds for them too, and A claims less than is true. The model drains a thread's views before most of these reads. The owner chose A all the same. It can be widened later, and no proof that uses it would break.
 
 ## 7. Gates
 
@@ -172,43 +173,7 @@ On the prototype, natively on arm64:
 
 `audit.py` failed once, when `ANTT_BIN` named the Claude plugin's wrapper script: part of one shard's output was missing. With the checker that CI uses it passes.
 
-## 8. Draft of the upstream issue
+## 8. The upstream issues
 
-Not filed. It rests on the wording that the owner chooses. `isa-bug.yml` fits best, since the gap is one of the memory model. It asks for a component, an Arm reference, the place and divergence in the model, and a reproduction.
-
-**Title**: `fix(aarch64-user)!: a fair run may miss a finished store for ever`
-
-> **Authoritative Arm reference**
->
-> Arm ARM DDI 0487 N.a:
->
-> - B2.10.1 (p. B2-331): "An Explicit Memory Write Effect to a memory location with the Normal attribute completes in finite time."
-> - B2.4.2 (p. B2-298), on when a Memory Write Effect E1 is complete for a shareability domain: "Any Memory Read Effect to the same Location by an observer within the shareability domain will be such that either Reads-from-memory E1 or Reads-from-memory a Memory Write Effect that is Coherence-after E1."
->
-> `CONTRIBUTING.md` asks for B2.3 with `aarch64.cat` on the memory model. Neither says anything here: they judge the order of effects in one execution, where a load of an old value is allowed however often it happens, and herd looks only at finite executions. B2.4 is headed "Additional ordering requirements outside of the scope of the formal concurrency model". The rule is about the processor, so there is no Linux source to give.
->
-> **Model location and divergence**
->
-> `Closed-Fair` in `aarch64-user/AArch64User/Machine/Properties.antt`. Its clause `drains` has every promise fulfilled. No clause has a fulfilled store seen.
->
-> - **Today**: thread 0 runs `STLR x = 1`. Thread 1 runs `LDAR x` until it isn't 0. There is a `Run-Fair` run in which the store is finished in state 55 and thread 1 loads 0 for ever. So `Total` holds of no program that waits for another thread in this way.
-> - **Required**: a load after some time gets that store, or a later one.
->
-> **Reproduction**
->
-> AnTT accepts that run on 0.1.0 and on `d65f820`, from a `Start` of a 15-instruction program. *(Link `docs/research/0001-014-counterexamples` at its commit. `run.sh CHECKOUT` checks it, and `fair`, `stuck` and `notTotal` in `BlockerA.antt` are the theorems.)*
->
-> **Proposed change**
->
-> Add `Thread-loads`, the bytes that a thread's next step loads, and a clause `completes` to `Closed-Fair`. *(Paste the two definitions of §1.)*
->
-> - It is stated with the thread's `coh` after the load, since a label doesn't say which store was loaded. `coh` tells it exactly. This is proved.
-> - It asks nothing of a thread that is blocked, has ended or doesn't load, and nothing of an open promise.
-> - It doesn't cover instruction fetch, or what the kernel reads for a system call.
-> - Every finite run still goes on to a fair one.
->
-> The prototype *(link `prototype/rattle-19-store-visibility`)* passes `./check.sh` with no axiom or warning, and the native `arm64` gates. `npm run test:npm` fails in Mode 2 with and without it (#263). `FairRunExists` and `SubsetSuffices` keep their statements. It adds `Proofs/Visible.antt`, and changes `Machine/Properties`, `Proofs/{Fair,Subset,Lib}` and the generated `Proofs/Unfold`.
->
-> **Breaking**: `Closed-Fair` gains a field, so a proof that builds a fair run has to supply it. A proof that uses one gets more. It goes in 0.2.0 with #264. Whichever lands second has to adapt `extends_kernelAnswer` in `Proofs/Visible.antt`: `syncMem` in its `unfolding` line, and a new pattern for each kernel answer that gains a premise *(link `with-blocker-b.patch`, which has them for `notify`, `send` and `receive`)*.
->
-> **Not part of this**: `Fair` in the bare-metal `AArch64.Proofs.Machine` has the same gap.
+- [antt-aarch64#274](https://github.com/zeroae/antt-aarch64/issues/274), *A fair run may miss a finished store for ever*: the clause of §1, with the sources, the parts of the prototype to keep and the acceptance criteria. It is for 0.2.0, and antt-aarch64#264 blocks it. It was filed from a draft that stood here, and has replaced it.
+- [antt-aarch64#275](https://github.com/zeroae/antt-aarch64/issues/275), *The bare machine's Fair lets a processor miss a finished store for ever*: the same gap in `AArch64.Proofs.Machine`. It is parked, and not part of 0.2.0. We read the gap from the definition and built no run. The clause can't be copied there as it is: it looks at the request that a thread is about to make, and `Machine-EqUpToRest`, by which `SubsetMonotone` carries `Fair` over, forgets that. The labels of the bare machine name the bytes of a load, so the clause could use those.

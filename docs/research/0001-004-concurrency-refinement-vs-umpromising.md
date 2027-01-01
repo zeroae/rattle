@@ -215,7 +215,7 @@ In `rattle/compiler/backend/codegen/baseline/src/intrinsic.rt:213-236, 304-354`:
 
 ### 5.2 Blocker B: `Locking.never` Syscalls Break MIR `seq_cst` Trace Ordering in `AArch64User@0.1.0`
 
-> The hardware side of this is in [0001-017](0001-017-system-call-ordering-on-arm.md): Arm allows the outcome below, so `AArch64User@0.1.0` isn't wrong to. `getpid` and `gettid` also answer through `KernelAnswer.notify`, and not `send`. The fix that was chosen isn't the drain described below. `0.2.0` synchronizes the thread's views at `send`, `receive` and `notify`, cleans no cache, and states this as an assumption ([0001-018](0001-018-system-calls-order-memory-assumption.md)).
+> The hardware side of this is in [0001-017](0001-017-system-call-ordering-on-arm.md): Arm allows the outcome below, so `AArch64User@0.1.0` isn't wrong to. `getpid` and `gettid` also answer through `KernelAnswer.notify`, and not `send`. The fix that was chosen isn't the drain described below. `0.2.0` synchronizes the thread's views at `send`, `receive` and `notify`, and the caller's at `spawn` and `fork`, cleans no cache, and states this as an assumption ([0001-018](0001-018-system-calls-order-memory-assumption.md)).
 
 - **Exact counterexample**:
   - Consider a verified, data-race-free 2-thread Rattle program:

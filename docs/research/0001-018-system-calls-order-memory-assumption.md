@@ -8,19 +8,21 @@
   - `zeroae/antt-aarch64` `main` at `d65f820`, read only. Line numbers below are of that commit. "The model" is its `AArch64User`.
   - Linux v6.18, commit `7d0a66e4bb90`.
   - herdtools7, `herd7` 7.59 with its default `aarch64.cat`. The tests are in [`0001-017-litmus/`](0001-017-litmus/).
-- **Status**: Decided by the owner on 2026-12-31: options B and D. Nothing has been filed upstream. [0001-014](0001-014-antt-aarch64-compliance-audit.md) has since checked the change and corrected the draft in §6.
+- **Status**: Decided by the owner on 2026-12-31: options B and D. On 2027-01-01 the owner added the caller of `clone` and `fork`, which this note had missed (§2). Filed as [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264), which has the current text. [0001-014](0001-014-antt-aarch64-compliance-audit.md) has since checked the change and corrected the draft in §6.
 
 ## Answer
 
 **`@zeroae/antt-aarch64@0.2.0` synchronizes a thread's views at every request, reply and notice of a system call, and says openly that this is an assumption.** It cleans no cache. Neither the Arm ARM nor Linux v6.18 promises the order, and for some calls a program could see it broken.
 
-1. **Three rules change**: `KernelAnswer.send`, `receive` and `notify`. They use a new `syncMem`, which is `drainMem` without the cache. No `UserStep` rule changes (§1).
+1. **Six rules change**: `KernelAnswer.send`, `receive` and `notify`, and for the caller also `spawn`, `fork` and `forkOutside` (§2). They use a new `syncMem`, which is `drainMem` without the cache. No `UserStep` rule changes (§1).
 2. **Every `notify` synchronizes**, whether or not Rattle's trace shows it (§2).
 3. **0.2.0 leaves the cache claim of the other rows alone.** It is a separate bug, with sources of its own (§2).
 4. **More calls are unordered than 0001-017 lists.** It looked only at rows without a lock, and mostly at the way into the kernel. `newfstatat` and `statx` by path are unordered on the way back, and `std` uses both (§3).
 5. **Rattle warns in its documentation**, and puts no barrier in its wrappers (§5).
 
 ## 1. The change to the model
+
+This section and the patch cover `send`, `receive` and `notify`. §2 has the other three rules, which were added later and are being built in antt-aarch64#264.
 
 `drainMem` (`Machine/Step.antt:125`) moves the thread's views and also raises `dcCvau`, as if every data cache had been cleaned. The new function does the first part only:
 
@@ -72,7 +74,16 @@ That is about 360 added and 140 removed lines. No statement in `Theorems` or `Pr
 
 ## 2. Details that were open
 
-**Rules that stay as they are.** `noReply` and `reread` carry no event. `spawn`, `fork` and `exec` already run `drainMem`. `getModifyNotify` (719), which is new since 0.1.0, appends a notice as well. It is used only as a process ends (`endProcess` in `Linux/Exit.antt`), after a drain and by a thread that never runs user code again.
+**Starting a thread or a process.** This note first counted `spawn` and `fork` as covered, since they run `drainMem`. That was wrong: they run it for the new thread `j` only, and the event in the trace belongs to the caller `i`. `forkOutside` runs none. The thread that built antt-aarch64#264 found a run that is still there with the three rules of §1:
+
+1. Thread 0 calls `clone` and has done its only drain. Its notice isn't in the trace yet.
+2. Thread 1 runs `STLR x = 1`, and then a whole `write`.
+3. Thread 0's `started` notice enters the trace, and `clone` returns.
+4. Thread 0's `LDAR x` can still give 0.
+
+It takes a `clone` with neither `CLONE_PARENT_SETTID` nor `CLONE_CHILD_SETTID`, since with either the kernel's code drains again before it returns (`spawnParentSettid` and `spawnChildSettid` in `Linux/Fork.antt`). Rattle's runtime calls it with flags `0x50f00`, which have neither. So the owner decided that these three rules apply `syncMem` to the caller too, with the same premise `prom ≡ []`. What they do for the new thread stays. This isn't proved yet.
+
+**Rules that stay as they are.** `noReply` and `reread` carry no event. `exec` already runs `drainMem` for its caller. `getModifyNotify` (719), which is new since 0.1.0, appends a notice as well. It is used only as a process ends (`endProcess` in `Linux/Exit.antt`), after a drain and by a thread that never runs user code again.
 
 **A `notify` that answers no call.** `KernelAnswer` is defined for any kernel interface, so `I.Notice` is abstract there. Telling Linux's `answered` from its `vdsoInterrupted` would take a new field in `Interface`, or a second request. That is more to trust, for an assumption about notices that no program can tell apart. So all of them synchronize, and the text says so.
 
@@ -189,7 +200,7 @@ The warning goes in two places: the text above in `DETAILS.md`, and one sentence
 
 ## 6. Draft of the upstream issue
 
-Not filed. How 0.2.0 gets released is still open on the map. Upstream has blank issues turned off, and its three templates are all for bugs, so this one has to be opened with `gh issue create`, without the `bug` label. `CONTRIBUTING.md` asks for a primary source for a behavioural issue. The sources here show that the behaviour is *not* promised, and the issue says so first.
+Filed on 2027-01-01 as [antt-aarch64#264](https://github.com/zeroae/antt-aarch64/issues/264). What follows is the draft as it was, without `spawn`, `fork` and `forkOutside`. Upstream has blank issues turned off, and its three templates are all for bugs, so this one has to be opened with `gh issue create`, without the `bug` label. `CONTRIBUTING.md` asks for a primary source for a behavioural issue. The sources here show that the behaviour is *not* promised, and the issue says so first.
 
 **Title**: `feat(aarch64-user): assume openly that a system call orders memory`
 

@@ -5,7 +5,7 @@
 - **Builds on**: [0001-004](0001-004-concurrency-refinement-vs-umpromising.md) §5.1, [0001-014](0001-014-antt-aarch64-compliance-audit.md) §2 and §3, [0001-017](0001-017-system-call-ordering-on-arm.md)
 - **Prototype**: branch [`prototype/rattle-19-store-visibility`](https://github.com/zeroae/antt-aarch64/tree/prototype/rattle-19-store-visibility) of `zeroae/antt-aarch64`, at `c1f9870`, from `main` at `d65f820`. Paths below without a repository are in it.
 - **Sources**: Arm ARM DDI 0487 N.a, read in the PDF. Page numbers are its own.
-- **Status**: Settled. The owner chose the wording of §1 (option A of §6) on 2027-01-01. It is filed upstream as [antt-aarch64#274](https://github.com/zeroae/antt-aarch64/issues/274), which antt-aarch64#264 blocks.
+- **Status**: Settled. The owner chose the wording of §1 (option A of §6) on 2027-01-01. It was filed upstream as [antt-aarch64#274](https://github.com/zeroae/antt-aarch64/issues/274), and [antt-aarch64#287](https://github.com/zeroae/antt-aarch64/pull/287) merged it word for word on 2027-01-02. What follows is from before that.
 
 ## Answer
 

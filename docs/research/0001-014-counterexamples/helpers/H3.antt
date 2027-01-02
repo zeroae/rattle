@@ -1,0 +1,5 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- H-3: proved in `AArch64Demo.ProofInfra.Step`, which the npm package leaves out.
+from AArch64User.Proofs.Plain use UserConfig-Valid_extends_baseline

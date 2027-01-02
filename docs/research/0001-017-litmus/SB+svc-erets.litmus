@@ -1,0 +1,9 @@
+AArch64 SB+svc-erets
+"Is SVC;ERET a barrier? Plain accesses on both sides of an empty system call."
+{ 0:X1=x; 0:X3=y; 1:X1=y; 1:X3=x; }
+ P0          | P0.F | P1          | P1.F ;
+ MOV W0,#1   | ERET | MOV W0,#1   | ERET ;
+ STR W0,[X1] |      | STR W0,[X1] |      ;
+ SVC #0      |      | SVC #0      |      ;
+ LDR W2,[X3] |      | LDR W2,[X3] |      ;
+exists (0:X2=0 /\ 1:X2=0)

@@ -1,0 +1,9 @@
+AArch64 SB+stlr-dmb-svcget+svcset-ldar
+"As the first, with DMB ISH between T0's store and its call."
+{ 0:X1=x; 0:X3=k; 1:X1=k; 1:X3=x; }
+ P0            | P0.F        | P1            | P1.F               ;
+ MOV W0,#1     | LDR W2,[X3] | SVC #0        | MOV W0,#1          ;
+ STLR W0,[X1] | ERET        | LDAR W2,[X3]  | SWPAL W0,W4,[X1]   ;
+ DMB ISH       |             |               | ERET               ;
+ SVC #0        |             |               |                    ;
+exists (0:X2=0 /\ 1:X2=0)

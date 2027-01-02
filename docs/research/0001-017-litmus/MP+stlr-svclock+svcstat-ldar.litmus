@@ -1,0 +1,11 @@
+AArch64 MP+stlr-svclock+svcstat-ldar
+"T0 stores x, then changes a file's link count k under a lock (linkat). T1 reads k as newfstatat by path does: an acquire s in the path walk, a plain load of k, an acquire of the size z (i_size_read), and a copy to the caller's buffer b."
+{ 0:X1=x; 0:X3=k; 0:X6=l; 1:X1=x; 1:X3=k; 1:X4=b; 1:X5=s; 1:X7=z; }
+ P0           | P0.F            | P1           | P1.F         ;
+ MOV W0,#1    | MOV W7,#0       | SVC #0       | LDAR W6,[X5] ;
+ STLR W0,[X1] | MOV W8,#1       | LDAR W0,[X1] | LDR W2,[X3]  ;
+ SVC #0       | CASA W7,W8,[X6] |              | LDAR W9,[X7] ;
+              | STR W8,[X3]     |              | STR W2,[X4]  ;
+              | STLR WZR,[X6]   |              | ERET         ;
+              | ERET            |              |              ;
+exists (0:X7=0 /\ 1:X2=1 /\ 1:X0=0)

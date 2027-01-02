@@ -1,0 +1,935 @@
+diff --git a/aarch64-demo/AArch64Demo/ProofInfra/Plan.antt b/aarch64-demo/AArch64Demo/ProofInfra/Plan.antt
+index bc07395..e49c066 100644
+--- a/aarch64-demo/AArch64Demo/ProofInfra/Plan.antt
++++ b/aarch64-demo/AArch64Demo/ProofInfra/Plan.antt
+@@ -15,8 +15,9 @@ from AArch64.State.Translation use AbortCause, AccessKind, execute, read, write
+ from AArch64Demo.ProofInfra.Footprint use Footprint
+ from AArch64Demo.ProofInfra.Sees use
+     KernelOk, KernelOk_seenKernel, KernelOk_task0, MemSees_clearExcl, MemSees_clearExclThreads,
+-    MemSees_drainMem, QuietWorld, RegViews-Bounded, Sees, Sees_background_step, Sees_closedModelled,
+-    Sees_disturbed_none, Sees_no_contest, Thread-Uncontested, Thread-ViewsBounded, memSeen
++    MemSees_drainMem, MemSees_syncMem, QuietWorld, RegViews-Bounded, Sees, Sees_background_step,
++    Sees_closedModelled, Sees_disturbed_none, Sees_no_contest, Thread-Uncontested,
++    Thread-ViewsBounded, memSeen
+ from AArch64Demo.ProofInfra.WriteSafe use Thread-WriteSafe, UserCertify_absent_empty
+ from AArch64User.Linux.Interface use ExitStatus, interface
+ from AArch64User.Linux.Kernel use linux
+@@ -41,7 +42,7 @@ from AArch64User.Machine.Properties use
+     Closed-blocked, Defined, Partial, Run, Run-Fair, Total, closedLts
+ from AArch64User.Machine.Step use
+     Activity, KernelAnswer, KernelStep, Step as MachineStep, UserStep, clearExclThreads, drainMem,
+-    isPagingAbort
++    isPagingAbort, syncMem
+ from AArch64User.Machine.UserConfig use UserConfig
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pins, Pins-empty, Thread, Threads-get, Threads-set, UserMachine, absent, inKernel,
+@@ -1018,6 +1019,35 @@ Sees_clearExclThreads {s = s} cleared hs =
+     },
+       hSeen, hProm, hLog)
+ 
++-- Synchronizing thread 0's views (`syncMem`, requiring empty `(local 0).prom`) and then clearing
++-- exclusive reservations preserves `Sees f`, `memSeen`, thread 0's `prom`, and the memory log.
++pub Sees_syncClear :
++    {ω : Type 0} {f : Footprint} {s : Closed interface State ω} (cleared : List ℕ) (hs : Sees f s)
++    → (get s.mem.local (Agent-thread 0)).prom ≡ []
++    → let m' = clearExclThreads (syncMem s.mem 0) cleared in
++      Sees f (record s { machine = record s.machine { mem = m' } })
++      × (memSeen m' ≡ memSeen s.mem)
++      × ((get m'.local (Agent-thread 0)).prom ≡ (get s.mem.local (Agent-thread 0)).prom)
++      × (m'.log ≡ s.mem.log)
++unfolding syncMem AArch64User.Machine.Step.syncThreadView
++Sees_syncClear {s = s} cleared hs hProm =
++    let (hm0, hSeen0) = MemSees_syncMem hs.memSees hProm in
++    let (hm', hSeen, hProm') = MemSees_clearExclThreads cleared hm0 in
++    let hLog = clearExclThreads_log (syncMem s.mem 0) cleared in
++    let hProm0 =
++      ap (λ tv. tv.prom)
++        (get_set_same ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ s.mem.local (Agent-thread 0) _) in
++    (record {
++      runningStatus = hs.runningStatus;
++      otherAbsent = hs.otherAbsent;
++      kernelOk = hs.kernelOk;
++      memSees = hm';
++      thread0WriteSafe = hs.thread0WriteSafe;
++      thread0Views = rw hLog hs.thread0Views;
++      thread0Uncontested = hs.thread0Uncontested;
++    },
++      hSeen ∙ hSeen0, hProm' ∙ hProm0, hLog)
++
+ -- Stepping a read-only `getModify (λ x. x)` kernel request preserves `Sees f` and `memSeen`.
+ pub Sees_kernel_get :
+     {ω : Type 0} {h : UserConfig} {f : Footprint} {s : Closed interface State ω} {v : RegViews}
+diff --git a/aarch64-demo/AArch64Demo/ProofInfra/Sees.antt b/aarch64-demo/AArch64Demo/ProofInfra/Sees.antt
+index 7e3b6a0..ab4fbdd 100644
+--- a/aarch64-demo/AArch64Demo/ProofInfra/Sees.antt
++++ b/aarch64-demo/AArch64Demo/ProofInfra/Sees.antt
+@@ -56,7 +56,7 @@ from AArch64User.Machine.Pins use
+     UserMachine-contestable, UserMachine-contests, UserMachine-disturbed, UserMachine-racesWith
+ from AArch64User.Machine.Step use
+     Activity, SampleSource-value, Step as MachineStep, UserCertify, bytesAgreeOutside,
+-    clearExclThreads, clearPrefetched, drainMem
++    clearExclThreads, clearPrefetched, drainMem, syncMem
+ from AArch64User.Machine.UserConfig use UserConfig
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pin, Pins, Thread, Threads-get, UserMachine, ViewConsistent, absent, inKernel,
+@@ -67,7 +67,7 @@ from AArch64User.Proofs.Lent use
+     Memory-ViewsBounded_clearExcl, Memory-ViewsBounded_clearPrefetched,
+     Memory-ViewsBounded_drainMem, Memory-ViewsBounded_init, Memory-ViewsBounded_stepBranch,
+     Memory-ViewsBounded_stepLoad, Memory-ViewsBounded_stepPrefetch, Memory-ViewsBounded_stepPromise,
+-    Memory-ViewsBounded_stepStore, locEq_eq, memUnseen_own
++    Memory-ViewsBounded_stepStore, Memory-ViewsBounded_syncMem, locEq_eq, memUnseen_own
+ from AArch64User.Proofs.Tidy use residentSpace_nonDemand
+ from Prim use no, yes
+ from Prim.Native.Nat use
+@@ -1053,6 +1053,48 @@ MemSees_drainMem {f = f} {m = m} hm hProm =
+       ∙ sym (memSeen_get m a) in
+     (hm', hSeen)
+ 
++-- 6e'. `syncMem` (when thread 0's `prom ≡ []`) preserves `MemSees` and leaves `memSeen` unchanged!
++pub MemSees_syncMem : {f : Footprint} {m : Memory ℕ}
++    → MemSees f m
++    → (get m.local (Agent-thread 0)).prom ≡ []
++    → MemSees f (syncMem m 0) × (memSeen (syncMem m 0) ≡ memSeen m)
++unfolding syncMem AArch64User.Machine.Step.syncThreadView
++MemSees_syncMem {f = f} {m = m} hm hProm =
++    let m' = syncMem m 0 in
++    let hTv0 = get_set_same ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ m.local (Agent-thread 0) _ in
++    let hProm' : (get m'.local (Agent-thread 0)).prom ≡ [] = ap (λ tv. tv.prom) hTv0 ∙ hProm in
++    let hCoh' : (a : PAddr) → get (get m'.local (Agent-thread 0)).coh a ≡ length m.log = λ a.
++      ap (λ tv. get tv.coh a) hTv0
++      ∙ get_ofFn _ a
++      ∙ omega ((hm.viewsBounded (Agent-thread 0)).coh a) in
++    let hm' : MemSees f m' = record {
++      codeLoaded = hm.codeLoaded;
++      viewsBounded = Memory-ViewsBounded_syncMem {m = m} 0 hm.viewsBounded;
++      otherPromEmpty = λ ag hNe.
++          rw (get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ m.local _ hNe)
++            (hm.otherPromEmpty ag hNe);
++      fwdbConsistent = λ a fw hf.
++          let (hLe, hRd) = hm.fwdbConsistent a fw (rw (ap (λ tv. get tv.fwdb a) hTv0) at hf) in
++          (rw (hCoh' a) (omega (hLe, (hm.viewsBounded (Agent-thread 0)).coh a)), hRd);
++      logWritable = hm.logWritable;
++      cohCoversCommitted = λ t msg a hAt _ _. rw (hCoh' a) (msgAt_bounds m.log t msg hAt).1;
++      promDistinct = rw hProm' DistinctNat.nil;
++      promValid = λ _ mTw. elim (rw hProm' at mTw) [ ];
++      prefetchedOk = hm.prefetchedOk;
++    } in
++    let hSeen : memSeen m' ≡ memSeen m = Table_ext λ a.
++      let hCov : (readByteAt m.initial m.log (length m.log) a).1
++          ≤ get (get m.local (Agent-thread 0)).coh a =
++        rw (latestTimeAt_def m (length m.log) a) at (MemSees_cohCoversLog hm hProm a) in
++      memSeen_get m' a
++      ∙ ap (λ c. (readByteAt m.initial m.log c a).0) (hCoh' a)
++      ∙ sym (
++          ap (λ p. p.0)
++            (readByteAt_eq_of_time_le m.initial m.log (get (get m.local (Agent-thread 0)).coh a)
++              (length m.log) a hCov ((hm.viewsBounded (Agent-thread 0)).coh a)))
++      ∙ sym (memSeen_get m a) in
++    (hm', hSeen)
++
+ -- 6f. `stepBranch` preserves `MemSees` and leaves `memSeen` unchanged!
+ pub MemSees_stepBranch : {f : Footprint} {m m' : Memory ℕ} {cv : View}
+     → MemSees f m
+diff --git a/aarch64-demo/AArch64Demo/ProofInfra/Syscall.antt b/aarch64-demo/AArch64Demo/ProofInfra/Syscall.antt
+index d81271f..c34cb8c 100644
+--- a/aarch64-demo/AArch64Demo/ProofInfra/Syscall.antt
++++ b/aarch64-demo/AArch64Demo/ProofInfra/Syscall.antt
+@@ -34,7 +34,7 @@ from AArch64Demo.ProofInfra.Instrs use
+ from AArch64Demo.ProofInfra.Plan use
+     Ends, Ends-conseq, Ends-seq, Ends-single, Ends-thenPlan, KernelOk_exitToUser_afterGet,
+     KernelOk_refreshRseq_pure, Plan, Plan-terminated, Sees_clearExclThreads,
+-    Sees_inKernel_step_cases, Sees_setThread0
++    Sees_inKernel_step_cases, Sees_setThread0, Sees_syncClear
+ from AArch64Demo.ProofInfra.Sees use
+     KernelOk, KernelOk_dying_false, KernelOk_linuxSpace, KernelOk_seenKernel,
+     KernelOk_signalPending_false, KernelOk_task0, MemSees_memViewAt_eq_seen, QuietWorld,
+@@ -101,7 +101,7 @@ from AArch64User.Machine.Pins use
+     UserMachine-input, UserMachine-pinnedForWrite, intact
+ from AArch64User.Machine.Properties use Closed-blocked
+ from AArch64User.Machine.Step use
+-    Activity, KernelAnswer, KernelStep, Step as MachineStep, clearExclThreads
++    Activity, KernelAnswer, KernelStep, Step as MachineStep, clearExclThreads, syncMem
+ from AArch64User.Machine.UserConfig use UserConfig, Valid as UserConfig-Valid
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pin, Pins, Pins-empty, Thread, Threads-get, Threads-set, UserMachine, absent,
+@@ -520,11 +520,11 @@ kStep_inv_send :
+     → KernelStep h linux m 0 pins v (ask (KernelReq.send q λ x. x) k) e p
+     → (cleared : List ℕ) × (e ≡ some (Event.request 0 q))
+       × (p ≡ setThread
+-            (record m { mem = clearExclThreads m.mem cleared })
++            (record m { mem = clearExclThreads (syncMem m.mem 0) cleared })
+             0
+             (inKernel pins v (k tt)))
+ unfolding KernelReq-pinsAfter KernelReq-pinnedAfter KernelReq-contestedAfter KernelReq-viewsAfter
+-kStep_inv_send (KernelStep.answer (KernelAnswer.send cleared _)) = (cleared, refl, refl)
++kStep_inv_send (KernelStep.answer (KernelAnswer.send _ cleared _)) = (cleared, refl, refl)
+ 
+ kStep_inv_receive :
+     {h : UserConfig} {m : UserMachine interface State} {pins : Pins} {v : RegViews} {q : Request}
+@@ -539,11 +539,11 @@ kStep_inv_receive :
+         ≡ some x')
+       × (e ≡ some (Event.reply 0 q a))
+       × (p ≡ setThread
+-            (record m { kernel = x'; mem = clearExclThreads m.mem cleared })
++            (record m { kernel = x'; mem = clearExclThreads (syncMem m.mem 0) cleared })
+             0
+             (inKernel pins v (k (some a))))
+ unfolding KernelReq-pinsAfter KernelReq-pinnedAfter KernelReq-contestedAfter KernelReq-viewsAfter
+-kStep_inv_receive _ (KernelStep.answer (KernelAnswer.receive hAdm cleared _)) =
++kStep_inv_receive _ (KernelStep.answer (KernelAnswer.receive hAdm _ cleared _)) =
+     (cleared, _, _, hAdm, refl, refl)
+ kStep_inv_receive hNotR (KernelStep.answer (KernelAnswer.noReply hRel)) =
+     absurd (cc (sym hNotR ∙ hRel))
+@@ -769,8 +769,8 @@ kStep_send_reliable {h = h} {f = f} {x₀ = x₀} {pins = pins} {q = q} {k = k}
+                 let (cleared, hEv, hP) = kStep_inv_send ks in
+                 let hE : e ≡ Event.request 0 q = cc hEv in
+                 let hW'Eq : w' ≡ tt = worldStep_inv_request (rw hE at wSt) in
+-                let m' = clearExclThreads s.mem cleared in
+-                let (hsClear, hSeen', hPromEq, hLog) = Sees_clearExclThreads cleared hs in
++                let m' = clearExclThreads (syncMem s.mem 0) cleared in
++                let (hsClear, hSeen', hPromEq, hLog) = Sees_syncClear cleared hs hProm in
+                 let hV : RegViews-Bounded v (length m'.log) =
+                   rw hLog (rw hTh0 at hs.thread0Views) in
+                 let hs' = Sees_setThread0 hsClear (inKernel pins v (k tt)) tt hV hUnc in
+@@ -1061,8 +1061,8 @@ kStep_receive_write {h = h} {f = f} {x₀ = x₀} {pins = pins} {bs = bs} {len =
+           unfold admitIf in
+           split_bool (wellFormedReply fits args a) (λ ht. sym (cc (rw ht at hAdm)))
+             λ hf. absurd (cc (rw hf at hAdm)) in
+-        let m' = clearExclThreads s.mem cleared in
+-        let (hsClear, hSeen', hPromEq, hLog) = Sees_clearExclThreads cleared hs in
++        let m' = clearExclThreads (syncMem s.mem 0) cleared in
++        let (hsClear, hSeen', hPromEq, hLog) = Sees_syncClear cleared hs hProm in
+         let hP' : p ≡ setThread (record s.machine { mem = m' }) 0 (inKernel pins v (k (some a))) =
+           hP
+           ∙ ap
+diff --git a/aarch64-user/AArch64User/Exec/Interp.antt b/aarch64-user/AArch64User/Exec/Interp.antt
+index ab83245..7e1c813 100644
+--- a/aarch64-user/AArch64User/Exec/Interp.antt
++++ b/aarch64-user/AArch64User/Exec/Interp.antt
+@@ -41,7 +41,7 @@ from AArch64User.Machine.Step use
+     Activity, NoDanglingPromises, SeqCertify, StepLabel, UserCertify, UserMachine-afterAct,
+     UserMachine-afterExec, UserMachine-afterFork, UserMachine-copyingTo, applyCopyOut,
+     bytesAgreeOutside, clearExclThreads, clearPrefetched, drainMem, flushCodeMem, isPagingAbort,
+-    offsetVa, validPageFaultOffset, zipLocBytes
++    offsetVa, syncMem, validPageFaultOffset, zipLocBytes
+ from AArch64User.Machine.UserConfig use UserConfig, UserMode, admitsSysReg
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pins, Thread, Thread-born, Thread-entering, Thread-isRunning, Threads-get,
+@@ -385,9 +385,14 @@ answerKernel _ s _ (KernelReq.block isReady) _ = cond (isReady s.kernel) (some (
+ answerKernel _ s i (KernelReq.spawn n admit child hold) o = spawn s i n admit child hold o.cleared
+ answerKernel K s i (KernelReq.fork child) o = fork K s i child o.junk o.cleared
+ answerKernel _ _ _ (KernelReq.exec _ _) _ = none
+-answerKernel _ s i (KernelReq.notify what) _ = some (tt, some (notice i what), s)
+-answerKernel _ s i (KernelReq.send q f) o = some (tt, some (request i q),
+-    record s { kernel = f s.kernel; mem = clearExclThreads s.mem o.cleared })
++answerKernel _ s i (KernelReq.notify what) _ =
++    cond (promEmpty s.mem i) (some (tt, some (notice i what), record s { mem = syncMem s.mem i }))
++      none
++answerKernel _ s i (KernelReq.send q f) o =
++    cond (promEmpty s.mem i)
++      (some (tt, some (request i q),
++        record s { kernel = f s.kernel; mem = clearExclThreads (syncMem s.mem i) o.cleared }))
++      none
+ answerKernel {I = I} ⦃dReq = dReq⦄ _ s i (KernelReq.receive q admit isReady) o = elim o.reply [
+   | none ↦ cond (isReady s.kernel) (some (none, none, s)) none
+   | some qa ↦ elim (dReq qa.0 q) [
+@@ -396,8 +401,11 @@ answerKernel {I = I} ⦃dReq = dReq⦄ _ s i (KernelReq.receive q admit isReady)
+         let a = subst I.Reply eq qa.1 in
+         elim (admit a s.kernel) [
+           | none ↦ none
+-          | some x ↦ some (some a, some (reply i q a),
+-              record s { kernel = x; mem = clearExclThreads s.mem o.cleared })
++          | some x ↦
++              cond (promEmpty s.mem i)
++                (some (some a, some (reply i q a),
++                  record s { kernel = x; mem = clearExclThreads (syncMem s.mem i) o.cleared }))
++                none
+         ]
+   ]
+ ]
+diff --git a/aarch64-user/AArch64User/Machine/Step.antt b/aarch64-user/AArch64User/Machine/Step.antt
+index 5066f8c..b63156f 100644
+--- a/aarch64-user/AArch64User/Machine/Step.antt
++++ b/aarch64-user/AArch64User/Machine/Step.antt
+@@ -121,6 +121,17 @@ syncThreadView tv tip = record tv {
+   xclb = none;
+ }
+ 
++-- Synchronize thread `i`'s `ThreadView` with the end of the log and clear its `xclb`. No cache is
++-- cleaned, and a pending `DC CVAU` stays pending.
++unfoldable pub syncMem : Memory ℕ → ℕ → Memory ℕ
++syncMem m i =
++    let ag = Agent-thread i in
++    record m {
++      local =
++          set ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ m.local ag
++            (syncThreadView (get m.local ag) (length m.log));
++    }
++
+ -- Synchronize thread `i`'s `ThreadView`, clear its `xclb`, and clean PoU (`dcCvau`) to tip.
+ unfoldable pub drainMem : Memory ℕ → ℕ → Memory ℕ
+ drainMem m i =
+@@ -875,25 +886,33 @@ pub data KernelAnswer {I : Interface} {κ : Type 0} (h : UserConfig) (K : Kernel
+           y.regs
+           (some (notice i n))
+           (UserMachine-afterExec s i y cleared)
+-  notify :
+-      {what : I.Notice} → KernelAnswer h K s i (KernelReq.notify what) tt (some (notice i what)) s
++  notify : {what : I.Notice} (clean : (get s.mem.local (Agent-thread i)).prom ≡ [])
++      → KernelAnswer h K s i
++          (KernelReq.notify what)
++          tt
++          (some (notice i what))
++          (record s { mem = syncMem s.mem i })
+   send :
+-      {q : I.Request} {f : κ → κ} (cleared : List ℕ)
+-      (noDangling : NoDanglingPromises K s (f s.kernel) (clearExclThreads s.mem cleared))
++      {q : I.Request} {f : κ → κ} (clean : (get s.mem.local (Agent-thread i)).prom ≡ [])
++      (cleared : List ℕ)
++      (noDangling : NoDanglingPromises K s
++        (f s.kernel)
++        (clearExclThreads (syncMem s.mem i) cleared))
+       → KernelAnswer h K s i
+           (KernelReq.send q f)
+           tt
+           (some (request i q))
+-          (record s { kernel = f s.kernel; mem = clearExclThreads s.mem cleared })
++          (record s { kernel = f s.kernel; mem = clearExclThreads (syncMem s.mem i) cleared })
+   receive :
+       {q : I.Request} {admit : I.Reply q → κ → Option κ} {isReady : κ → Bool} {a : I.Reply q}
+-      {x : κ} (admitted : admit a s.kernel ≡ some x) (cleared : List ℕ)
+-      (noDangling : NoDanglingPromises K s x (clearExclThreads s.mem cleared))
++      {x : κ} (admitted : admit a s.kernel ≡ some x)
++      (clean : (get s.mem.local (Agent-thread i)).prom ≡ []) (cleared : List ℕ)
++      (noDangling : NoDanglingPromises K s x (clearExclThreads (syncMem s.mem i) cleared))
+       → KernelAnswer h K s i
+           (KernelReq.receive q admit isReady)
+           (some a)
+           (some (reply i q a))
+-          (record s { kernel = x; mem = clearExclThreads s.mem cleared })
++          (record s { kernel = x; mem = clearExclThreads (syncMem s.mem i) cleared })
+   noReply :
+       {q : I.Request} {admit : I.Reply q → κ → Option κ} {isReady : κ → Bool}
+       (released : isReady s.kernel ≡ true)
+diff --git a/aarch64-user/AArch64User/Proofs/Fair.antt b/aarch64-user/AArch64User/Proofs/Fair.antt
+index ef9f1c9..e708111 100644
+--- a/aarch64-user/AArch64User/Proofs/Fair.antt
++++ b/aarch64-user/AArch64User/Proofs/Fair.antt
+@@ -53,7 +53,7 @@ from AArch64User.Machine.Step use
+     Activity, KernelAnswer, KernelStep, NoDanglingPromises, SampleSource-req, SampleSource-value,
+     SeqCertify, Step as MachineStep, UserAnswer, UserCertify, UserMachine-afterAct, UserStep,
+     appendWorldWrites, clearExclThreads, clearPrefetched, drainMem, fillFrames, flushCodeMem,
+-    userStepAnswer, userStepCert, zipLocBytes
++    syncMem, userStepAnswer, userStepCert, zipLocBytes
+ from AArch64User.Machine.UserConfig use FixedBits, UserConfig, UserMode, admitsSysReg
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, CanStart, Pins, Thread, Thread-isRunning, Threads-get, UserMachine, absent,
+@@ -376,6 +376,10 @@ allPromEmpty_drainMem {m = m} i hProm ag =
+       | no ne ↦ rw (get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ m.local _ ne) (hProm ag)
+     ]
+ 
++allPromEmpty_syncMem : {m : Memory ℕ} (i : ℕ) → AllPromEmpty m → AllPromEmpty (syncMem m i)
++unfolding syncMem drainMem
++allPromEmpty_syncMem {m = m} i hProm = allPromEmpty_drainMem {m = m} i hProm
++
+ allPromEmpty_flushCodeMem : {m : Memory ℕ} (i : ℕ) (drops : ℕ → ℕ → Bool)
+     → AllPromEmpty m
+     → AllPromEmpty (flushCodeMem m i drops)
+@@ -2026,14 +2030,16 @@ stepKernelReq {K = K} s i _ _ (KernelReq.exec g n) _ hTh hDef hVB hProm =
+         (allPromEmpty_clearExclThreads cl (
+           allPromEmpty_clearPrefetched (Agent-thread i)
+             (allPromEmpty_fillFrames _ _ _ (allPromEmpty_drainMem i hProm)))))
+-stepKernelReq s i _ _ (KernelReq.notify what) _ hTh hDef hVB hProm =
+-    inl (kernelAnsStepSome hTh hDef hVB hProm KernelAnswer.notify WorldStep.notice hProm)
++stepKernelReq s i _ _ (KernelReq.notify what) _ hTh hDef hVB hProm = inl (
++    kernelAnsStepSome hTh hDef hVB hProm (KernelAnswer.notify (hProm (Agent-thread i)))
++      WorldStep.notice (allPromEmpty_syncMem i hProm))
+ stepKernelReq {K = K} s i _ _ (KernelReq.send q f) _ hTh hDef hVB hProm =
+     let cl = range (length s.threads) in
+     inl (
+       kernelAnsStepSome hTh hDef hVB hProm
+-        (KernelAnswer.send cl (noDangling_clearAll K (seenBy K s.machine i) _ s.mem hProm))
+-        WorldStep.request (allPromEmpty_clearExclThreads cl hProm))
++        (KernelAnswer.send (hProm (Agent-thread i)) cl
++          (noDangling_clearAll K (seenBy K s.machine i) _ (syncMem s.mem i) hProm))
++        WorldStep.request (allPromEmpty_clearExclThreads cl (allPromEmpty_syncMem i hProm)))
+ stepKernelReq {K = K} {W = W} s i pins views (KernelReq.receive q admit isReady) k hTh hDef hVB
+       hProm =
+     split_bool (isReady (seenBy K s.machine i).kernel)
+@@ -2046,9 +2052,10 @@ stepKernelReq {K = K} {W = W} s i pins views (KernelReq.receive q admit isReady)
+             let cl = range (length s.threads) in
+             inl (
+               kernelAnsStepSome hTh hDef hVB hProm
+-                (KernelAnswer.receive hAdm cl
+-                  (noDangling_clearAll K (seenBy K s.machine i) x s.mem hProm))
+-                (WorldStep.reply hRep) (allPromEmpty_clearExclThreads cl hProm)))
++                (KernelAnswer.receive hAdm (hProm (Agent-thread i)) cl
++                  (noDangling_clearAll K (seenBy K s.machine i) x (syncMem s.mem i) hProm))
++                (WorldStep.reply hRep)
++                (allPromEmpty_clearExclThreads cl (allPromEmpty_syncMem i hProm))))
+           λ hNoWill. inr (rw (hTh, hNR, hNoWill) refl)
+ 
+ -- Drive an `inKernel` thread until it either resumes to `ready` or becomes `Closed-blocked`.
+diff --git a/aarch64-user/AArch64User/Proofs/Interp.antt b/aarch64-user/AArch64User/Proofs/Interp.antt
+index 9b49d0d..7ecf48b 100644
+--- a/aarch64-user/AArch64User/Proofs/Interp.antt
++++ b/aarch64-user/AArch64User/Proofs/Interp.antt
+@@ -52,7 +52,7 @@ from AArch64User.Machine.Step use
+     SeqCertify, Step, StepLabel, UserAnswer, UserCertify, UserMachine-afterAct,
+     UserMachine-afterExec, UserMachine-afterFork, UserMachine-copyingTo, UserStep, applyCopyOut,
+     bytesAgreeOutside, clearExclThreads, clearPrefetched, drainMem, flushCodeMem, isPagingAbort,
+-    offsetVa, validPageFaultOffset, zipLocBytes
++    offsetVa, syncMem, validPageFaultOffset, zipLocBytes
+ from AArch64User.Machine.UserConfig use UserConfig, UserMode, admitsSysReg
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, CanStart, Pins, Thread, Thread-born, Thread-entering, Thread-isAbsent,
+@@ -1076,14 +1076,21 @@ answerKernel_sound {I} {κ} h K s i (KernelReq.fork child) a e t o hValid eq =
+           (KernelAnswer.forkOutside hOut)
+ answerKernel_sound _ _ _ _ (KernelReq.exec _ _) _ _ _ _ _ eq = absurd (cc eq)
+ answerKernel_sound h K s i (KernelReq.notify what) a e t _ _ eq =
+-    subst (λ z. KernelAnswer h K s i (KernelReq.notify what) z.0 z.1 z.2) (some_eq eq)
+-      KernelAnswer.notify
++    let pr =
++      cond_none_some (promEmpty s.mem i)
++        (tt, some (notice i what), record s { mem = syncMem s.mem i }) (a, e, t) eq in
++    subst (λ z. KernelAnswer h K s i (KernelReq.notify what) z.0 z.1 z.2) pr.1
++      (KernelAnswer.notify (promEmpty_to_nil s.mem i pr.0))
+ answerKernel_sound h K s i (KernelReq.send q f) a e t o hValid eq =
+-    let p = some_eq eq in
+-    let hNoDang : NoDanglingPromises K s (f s.kernel) (clearExclThreads s.mem o.cleared) =
+-      subst (λ z. NoDanglingPromises K s z.2.kernel z.2.mem) (sym p) hValid in
+-    subst (λ z. KernelAnswer h K s i (KernelReq.send q f) z.0 z.1 z.2) p
+-      (KernelAnswer.send o.cleared hNoDang)
++    let pr =
++      cond_none_some (promEmpty s.mem i) (tt, some (request i q),
++          record s { kernel = f s.kernel; mem = clearExclThreads (syncMem s.mem i) o.cleared })
++        (a, e, t) eq in
++    let hNoDang : NoDanglingPromises K s (f s.kernel)
++        (clearExclThreads (syncMem s.mem i) o.cleared) =
++      subst (λ z. NoDanglingPromises K s z.2.kernel z.2.mem) (sym pr.1) hValid in
++    subst (λ z. KernelAnswer h K s i (KernelReq.send q f) z.0 z.1 z.2) pr.1
++      (KernelAnswer.send (promEmpty_to_nil s.mem i pr.0) o.cleared hNoDang)
+ answerKernel_sound {I} ⦃dReq = dReq⦄ {κ} h K s i (KernelReq.receive q admit isReady) a e t o hValid
+       eq =
+     let rhs : Option (Option (I.Reply q) × Option (Event I) × UserMachine I κ) = some (a, e, t) in
+@@ -1097,8 +1104,14 @@ answerKernel_sound {I} ⦃dReq = dReq⦄ {κ} h K s i (KernelReq.receive q admit
+                 let v = subst I.Reply eqR qa.1 in
+                 elim (admit v s.kernel) [
+                   | none ↦ none
+-                  | some x ↦ some (some v, some (reply i q v),
+-                      record s { kernel = x; mem = clearExclThreads s.mem o.cleared })
++                  | some x ↦
++                      cond (promEmpty s.mem i)
++                        (some (some v, some (reply i q v),
++                          record s {
++                            kernel = x;
++                            mem = clearExclThreads (syncMem s.mem i) o.cleared;
++                          }))
++                        none
+                 ]
+           ]
+         ]
+@@ -1119,8 +1132,15 @@ answerKernel_sound {I} ⦃dReq = dReq⦄ {κ} h K s i (KernelReq.receive q admit
+                   let v = subst I.Reply eqR qa.1 in
+                   elim (admit v s.kernel) [
+                     | none ↦ none
+-                    | some x ↦ some (some v, some (reply i q v),
+-                        record s { kernel = x; mem = clearExclThreads s.mem o.cleared })
++                    | some x ↦
++                        cond
++                          (promEmpty s.mem i)
++                          (some (some v, some (reply i q v),
++                            record s {
++                              kernel = x;
++                              mem = clearExclThreads (syncMem s.mem i) o.cleared;
++                            }))
++                          none
+                   ]
+             ])
+             (some (a, e, t))
+@@ -1134,18 +1154,24 @@ answerKernel_sound {I} ⦃dReq = dReq⦄ {κ} h K s i (KernelReq.receive q admit
+           {P = λ opt.
+             elim opt [
+               | none ↦ none
+-              | some x ↦ some (some v, some (reply i q v),
+-                  record s { kernel = x; mem = clearExclThreads s.mem o.cleared })
++              | some x ↦
++                  cond (promEmpty s.mem i)
++                    (some (some v, some (reply i q v),
++                      record s { kernel = x; mem = clearExclThreads (syncMem s.mem i) o.cleared }))
++                    none
+             ]
+               ≡ rhs
+             → KernelAnswer h K s i (KernelReq.receive q admit isReady) a e t}
+           (admit v s.kernel) (λ _ h2. absurd (cc h2))
+           (λ x eqA h2.
+-            let p = some_eq h2 in
+-            let hNoDang : NoDanglingPromises K s x (clearExclThreads s.mem o.cleared) =
+-              subst (λ z. NoDanglingPromises K s z.2.kernel z.2.mem) (sym p) hValid in
+-            subst (λ z. KernelAnswer h K s i (KernelReq.receive q admit isReady) z.0 z.1 z.2) p
+-              (KernelAnswer.receive eqA o.cleared hNoDang))
++            let pr =
++              cond_none_some (promEmpty s.mem i) (some v, some (reply i q v),
++                  record s { kernel = x; mem = clearExclThreads (syncMem s.mem i) o.cleared })
++                (a, e, t) h2 in
++            let hNoDang : NoDanglingPromises K s x (clearExclThreads (syncMem s.mem i) o.cleared) =
++              subst (λ z. NoDanglingPromises K s z.2.kernel z.2.mem) (sym pr.1) hValid in
++            subst (λ z. KernelAnswer h K s i (KernelReq.receive q admit isReady) z.0 z.1 z.2) pr.1
++              (KernelAnswer.receive eqA (promEmpty_to_nil s.mem i pr.0) o.cleared hNoDang))
+           h1
+ 
+ KernelReq-Valid_setThread :
+@@ -2142,14 +2168,16 @@ answerKernel_complete isa h K s i pins views eqTh (KernelAnswer.exec y loads cle
+       hSeq =
+     (UserMachineAction.exec i y cleared, rw eqTh (loads, noDang, hSeq),
+       rw (eqTh, promEmpty_of_nil s.mem i clean) refl)
+-answerKernel_complete isa h K s i pins views eqTh KernelAnswer.notify hSeq =
+-    mkKernelComplete isa h K s i pins views _ KernelOracle-default _ _ eqTh refl tt hSeq
+-answerKernel_complete isa h K s i pins views eqTh (KernelAnswer.send cleared noDang) hSeq =
++answerKernel_complete isa h K s i pins views eqTh (KernelAnswer.notify clean) hSeq =
++    mkKernelComplete isa h K s i pins views _ KernelOracle-default _ _ eqTh
++      (rw (promEmpty_of_nil s.mem i clean) refl) tt hSeq
++answerKernel_complete isa h K s i pins views eqTh (KernelAnswer.send clean cleared noDang) hSeq =
+     let o = record KernelOracle-default { cleared = cleared } in
+-    mkKernelComplete isa h K s i pins views _ o _ _ eqTh refl noDang hSeq
++    mkKernelComplete isa h K s i pins views _ o _ _ eqTh (rw (promEmpty_of_nil s.mem i clean) refl)
++      noDang hSeq
+ answerKernel_complete {I} ⦃dReq = dReq⦄ {κ} isa h K s i pins views {k = k} eqTh
+       (KernelAnswer.receive {q = q} {admit = admit} {isReady = isReady} {a = a} {x = x} admitted
+-        cleared noDang)
++        clean cleared noDang)
+       hSeq =
+     let o : KernelOracle I = record KernelOracle-default {
+       reply = some (q, a);
+@@ -2157,7 +2185,10 @@ answerKernel_complete {I} ⦃dReq = dReq⦄ {κ} isa h K s i pins views {k = k}
+     } in
+     let hAns : answerKernel ⦃dReq = dReq⦄ K (seenBy K s i) i (KernelReq.receive q admit isReady) o
+         ≡ some (some a, some (reply i q a),
+-            record (seenBy K s i) { kernel = x; mem = clearExclThreads s.mem cleared }) =
++            record (seenBy K s i) {
++              kernel = x;
++              mem = clearExclThreads (syncMem s.mem i) cleared;
++            }) =
+       goDec (dReq q q) in
+     mkKernelComplete isa h K s i pins views (ask (KernelReq.receive q admit isReady) k) o
+       (some (reply i q a)) _ eqTh (rw hAns refl) noDang hSeq
+@@ -2170,14 +2201,26 @@ answerKernel_complete {I} ⦃dReq = dReq⦄ {κ} isa h K s i pins views {k = k}
+                   let v = subst I.Reply eqR a in
+                   elim (admit v (seenBy K s i).kernel) [
+                     | none ↦ none
+-                    | some x' ↦ some (some v, some (reply i q v),
+-                        record (seenBy K s i) { kernel = x'; mem = clearExclThreads s.mem cleared })
++                    | some x' ↦
++                        cond
++                          (promEmpty s.mem i)
++                          (some (some v, some (reply i q v),
++                            record (seenBy K s i) {
++                              kernel = x';
++                              mem = clearExclThreads (syncMem s.mem i) cleared;
++                            }))
++                          none
+                   ]
+             ])
+             (some (some a, some (reply i q a),
+-              record (seenBy K s i) { kernel = x; mem = clearExclThreads s.mem cleared }))
++              record (seenBy K s i) {
++                kernel = x;
++                mem = clearExclThreads (syncMem s.mem i) cleared;
++              }))
+     goDec (no ne) = absurd (ne refl)
+-    goDec (yes eqR) = let hSub = subst_eq_self dReq I.Reply q eqR a in rw (hSub, admitted) refl
++    goDec (yes eqR) =
++        let hSub = subst_eq_self dReq I.Reply q eqR a in
++        rw (hSub, admitted, promEmpty_of_nil s.mem i clean) refl
+ answerKernel_complete isa h K s i pins views eqTh (KernelAnswer.noReply rel) hSeq =
+     mkKernelComplete isa h K s i pins views _ KernelOracle-default none _ eqTh (rw rel refl)
+       (noDangling_refl K (seenBy K s i) s.mem) hSeq
+diff --git a/aarch64-user/AArch64User/Proofs/Lent.antt b/aarch64-user/AArch64User/Proofs/Lent.antt
+index 3100ae2..374a6c9 100644
+--- a/aarch64-user/AArch64User/Proofs/Lent.antt
++++ b/aarch64-user/AArch64User/Proofs/Lent.antt
+@@ -49,7 +49,7 @@ from AArch64User.Machine.Step use
+     Activity, KernelAnswer, KernelStep, SeqCertify, Step, StepLabel, UserAnswer, UserCertify,
+     UserMachine-afterAct, UserMachine-copyingTo, UserStep, appendImmediateWrite, appendWorldWrites,
+     applyCopyOut, byteValueAfter, bytesAgreeOutside, clearExclThreads, clearPrefetched, drainMem,
+-    fillFrames, flushCodeMem, syncThreadView, userStepAnswer, userStepCert, zipLocBytes
++    fillFrames, flushCodeMem, syncMem, syncThreadView, userStepAnswer, userStepCert, zipLocBytes
+ from AArch64User.Machine.UserConfig use UserConfig
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pin, Pins, Serves, Thread, Threads, Threads-get, Threads-set, UserMachine,
+@@ -1705,6 +1705,11 @@ Memory-ViewsBounded_drainMem {m = m} i hVB k =
+       | no ne ↦ rw (get_set_other ⦃d = Agent-discrete ⦃d = ℕ_discrete⦄⦄ m.local _ ne) (hVB k)
+     ]
+ 
++pub Memory-ViewsBounded_syncMem :
++    {m : Memory ℕ} (i : ℕ) → Memory-ViewsBounded m → Memory-ViewsBounded (syncMem m i)
++unfolding syncMem drainMem
++Memory-ViewsBounded_syncMem {m = m} i hVB = Memory-ViewsBounded_drainMem {m = m} i hVB
++
+ pub Memory-ViewsBounded_flushCodeMem : {m : Memory ℕ} (i : ℕ) (drops : ℕ → ℕ → Bool)
+     → Memory-ViewsBounded m
+     → Memory-ViewsBounded (flushCodeMem m i drops)
+@@ -2650,11 +2655,12 @@ kernelAnswer_preserves_ViewsBounded {i = i} hVB (KernelAnswer.exec _ _ _ cleared
+     Memory-ViewsBounded_clearExclThreads cleared (
+       Memory-ViewsBounded_clearPrefetched (Agent-thread i)
+         (Memory-ViewsBounded_fillFrames _ _ _ (Memory-ViewsBounded_drainMem i hVB)))
+-kernelAnswer_preserves_ViewsBounded hVB KernelAnswer.notify = hVB
+-kernelAnswer_preserves_ViewsBounded hVB (KernelAnswer.send cleared _) =
+-    Memory-ViewsBounded_clearExclThreads cleared hVB
+-kernelAnswer_preserves_ViewsBounded hVB (KernelAnswer.receive _ cleared _) =
+-    Memory-ViewsBounded_clearExclThreads cleared hVB
++kernelAnswer_preserves_ViewsBounded {i = i} hVB (KernelAnswer.notify _) =
++    Memory-ViewsBounded_syncMem i hVB
++kernelAnswer_preserves_ViewsBounded {i = i} hVB (KernelAnswer.send _ cleared _) =
++    Memory-ViewsBounded_clearExclThreads cleared (Memory-ViewsBounded_syncMem i hVB)
++kernelAnswer_preserves_ViewsBounded {i = i} hVB (KernelAnswer.receive _ _ cleared _) =
++    Memory-ViewsBounded_clearExclThreads cleared (Memory-ViewsBounded_syncMem i hVB)
+ kernelAnswer_preserves_ViewsBounded hVB (KernelAnswer.noReply _) = hVB
+ 
+ pub KernelStep_preserves_ViewsBounded :
+diff --git a/aarch64-user/AArch64User/Proofs/Smoke.antt b/aarch64-user/AArch64User/Proofs/Smoke.antt
+index b0bb295..7cded2e 100644
+--- a/aarch64-user/AArch64User/Proofs/Smoke.antt
++++ b/aarch64-user/AArch64User/Proofs/Smoke.antt
+@@ -50,7 +50,7 @@ from AArch64User.Machine.KernelProg use KernelExit, KernelProg, KernelReq, ask,
+ from AArch64User.Machine.Properties use Reachable, closedLts
+ from AArch64User.Machine.Step use
+     Activity, KernelAnswer, KernelStep, SeqCertify, Step as MachineStep, UserAnswer, UserCertify,
+-    UserStep
++    UserStep, syncMem, syncThreadView
+ from AArch64User.Machine.UserMachine use
+     Agent-thread, Pins, Pins-empty, Thread, UserMachine, ViewConsistent, inKernel, memViewAt,
+     promEmpty, ready, running, seenBy, setThread, space as machineSpace
+@@ -1245,6 +1245,27 @@ kStep_pinLoose_msg w evTrace pins v k =
+     smokeReach_single (ofMachine
+       (MachineStep.kernel {i = 0} refl ks (SeqCertify.done smoke_all_prom_empty1)))
+ 
++smoke_all_prom_sync : {m : Memory ℕ}
++    → ((ag : Agent ℕ) → (get m.local ag).prom ≡ [])
++    → (ag : Agent ℕ) → (get (syncMem m 0).local ag).prom ≡ []
++unfolding syncMem syncThreadView
++smoke_all_prom_sync {m = m} hProm ag =
++    elim (AArch64.Machine.Memory.Agent-discrete ⦃d = native.Decide.ℕ_discrete⦄ ag
++      (Agent-thread 0)) [
++        | yes eq ↦
++            rw (eq,
++                AArch64.Base.Table.get_set_same
++                  ⦃d = AArch64.Machine.Memory.Agent-discrete ⦃d = native.Decide.ℕ_discrete⦄⦄ m.local
++                  (Agent-thread 0) _)
++              (hProm (Agent-thread 0))
++        | no ne ↦
++            rw
++              (AArch64.Base.Table.get_set_other
++                ⦃d = AArch64.Machine.Memory.Agent-discrete ⦃d = native.Decide.ℕ_discrete⦄⦄ m.local _
++                ne)
++              (hProm ag)
++      ]
++
+ kStep_send_write :
+     (m : Memory ℕ) (pins : Pins) (v : RegViews) (f : State → State)
+     (k : Unit {0} → KernelProg interface State UserRegs)
+@@ -1274,7 +1295,7 @@ kStep_send_write :
+                     v
+                     (k tt) ];
+             kernel = smokeKernelState;
+-            mem = m;
++            mem = syncMem m 0;
+             status = none;
+           };
+           world = [ smokeMsg ];
+@@ -1303,19 +1324,21 @@ kStep_send_write m pins v f k hf hProm =
+         (record {
+           threads = [ inKernel pins' v (k tt) ];
+           kernel = smokeKernelState;
+-          mem = m;
++          mem = syncMem m 0;
+           status = none;
+         }) =
+       rw (smoke_seenBy_id _ m)
+         let ans : KernelAnswer smokeHost.config linux s0 0 (KernelReq.send smokeWriteReq f) tt
+-              (some (Event.request 0 smokeWriteReq)) (record s0 { kernel = f smokeKernelState }) =
+-            KernelAnswer.send [] λ _ _. inl (rw hf λ _ _ _ h. h) in
++              (some (Event.request 0 smokeWriteReq))
++              (record s0 { kernel = f smokeKernelState; mem = syncMem m 0 }) =
++            KernelAnswer.send (hProm (Agent-thread 0)) [] λ _ _. inl (rw hf λ _ _ _ h. h) in
+           let ans' : KernelAnswer smokeHost.config linux s0 0 (KernelReq.send smokeWriteReq f) tt
+-              (some (Event.request 0 smokeWriteReq)) s0 =
++              (some (Event.request 0 smokeWriteReq)) (record s0 { mem = syncMem m 0 }) =
+             rw hf at ans in
+           KernelStep.answer ans' in
+-    smokeReach_single
+-      (sync (MachineStep.kernel {i = 0} refl ks (SeqCertify.done hProm)) WorldStep.request)
++    smokeReach_single (
++      sync (MachineStep.kernel {i = 0} refl ks (SeqCertify.done (smoke_all_prom_sync hProm)))
++        WorldStep.request)
+ 
+ kStep_receive_write :
+     (m : Memory ℕ) (pins : Pins) (v : RegViews) (admit : SyscallReply → State → Option State)
+@@ -1352,7 +1375,7 @@ kStep_receive_write :
+                     v
+                     (k (some rep)) ];
+             kernel = smokeKernelState;
+-            mem = m;
++            mem = syncMem m 0;
+             status = none;
+           };
+           world = [ smokeMsg ];
+@@ -1385,14 +1408,16 @@ kStep_receive_write m pins v admit isReady k hAdmit hProm =
+         (record {
+           threads = [ inKernel pins' v (k (some rep)) ];
+           kernel = smokeKernelState;
+-          mem = m;
++          mem = syncMem m 0;
+           status = none;
+         }) =
+-      rw (smoke_seenBy_id _ m)
+-        (KernelStep.answer (KernelAnswer.receive hAdmit [] λ _ _. inl λ _ _ _ h. h)) in
++      rw (smoke_seenBy_id _ m) (
++        KernelStep.answer
++          (KernelAnswer.receive hAdmit (hProm (Agent-thread 0)) [] λ _ _. inl λ _ _ _ h. h)) in
+     let ws : WorldStep smokeWorld [ smokeMsg ] (none, some (Event.reply 0 req rep)) [ smokeMsg ] =
+       WorldStep.reply (unfold unfoldAll in refl, refl) in
+-    smokeReach_single (sync (MachineStep.kernel {i = 0} refl ks (SeqCertify.done hProm)) ws)
++    smokeReach_single
++      (sync (MachineStep.kernel {i = 0} refl ks (SeqCertify.done (smoke_all_prom_sync hProm))) ws)
+ 
+ kStep_resume :
+     (m : Memory ℕ) (w : List (List Byte)) (evTrace : List (Event interface)) (pins : Pins)
+@@ -1479,6 +1504,21 @@ kStep_endAll m w evTrace pins v last st hSt hNot hProm =
+       rw (smoke_seenBy_id _ m, ← hOpt) (KernelStep.endAll hSt hClean) in
+     smokeReach_single (ofMachine (MachineStep.kernel {i = 0} refl ks (SeqCertify.done hProm)))
+ 
++-- Memory after the request and after the reply of `write`: each synchronizes the caller's views.
++pub smokeMemS : Memory ℕ
++smokeMemS = syncMem smokeMem1 0
++
++pub smokeMemR : Memory ℕ
++smokeMemR = syncMem smokeMemS 0
++
++smoke_all_prom_emptyS : (ag : Agent ℕ) → (get smokeMemS.local ag).prom ≡ []
++unfolding smokeMemS
++smoke_all_prom_emptyS = smoke_all_prom_sync smoke_all_prom_empty1
++
++smoke_all_prom_emptyR : (ag : Agent ℕ) → (get smokeMemR.local ag).prom ≡ []
++unfolding smokeMemR
++smoke_all_prom_emptyR = smoke_all_prom_sync smoke_all_prom_emptyS
++
+ -- Step through `write(1, 0x400098, 3)` inside `linux.enter` from `inKernel` back to `ready smokeU5 zeroViews`.
+ pub smoke_kernel_write :
+     SmokeReach
+@@ -1497,7 +1537,7 @@ pub smoke_kernel_write :
+         machine = record {
+           threads = [ ready smokeU5 zeroViews ];
+           kernel = smokeKernelState;
+-          mem = smokeMem1;
++          mem = smokeMemR;
+           status = none;
+         };
+         world = [ smokeMsg ];
+@@ -1505,7 +1545,8 @@ pub smoke_kernel_write :
+       })
+ unfolding unfoldAll smokeMsg smokeElfBytes smokeElf smokeLaunch smokeHost smokeBoot smokeChoices
+     smokeSeg smokeParsed smokeProgram smokeImg smokeKernelState smokeU0 smokeU1 smokeU2 smokeU3
+-    smokeU4 smokeU4Svc smokeU5 smokeWriteReq smokeWriteReqEvent smokeWriteReplyEvent
++    smokeU4 smokeU4Svc smokeU5 smokeWriteReq smokeWriteReqEvent smokeWriteReplyEvent smokeMemS
++    smokeMemR
+ smoke_kernel_write =
+     -- 1. get (syscall)
+     smokeReach_trans (kStep_getModify smokeMem1 [] [] _ _ _ _ refl smoke_all_prom_empty1) (
+@@ -1524,28 +1565,28 @@ smoke_kernel_write =
+                   smokeReach_trans (kStep_send_write smokeMem1 _ _ _ _ refl smoke_all_prom_empty1) (
+                   -- 8. receive smokeWriteReq -> WorldStep.reply (result = 3)
+                   smokeReach_trans
+-                    (kStep_receive_write smokeMem1 _ _ _ _ _ refl smoke_all_prom_empty1)
++                    (kStep_receive_write smokeMemS _ _ _ _ _ refl smoke_all_prom_emptyS)
+                     (
+                       -- 9. get (syscallReturn)
+                       smokeReach_trans
+-                      (kStep_getModify smokeMem1 [ smokeMsg ] _ _ _ _ _ refl smoke_all_prom_empty1)
++                      (kStep_getModify smokeMemR [ smokeMsg ] _ _ _ _ _ refl smoke_all_prom_emptyR)
+                       (
+                         -- 10. get (unlessGroupExit)
+                         smokeReach_trans
+-                        (kStep_getModify smokeMem1 [ smokeMsg ] _ _ _ _ _ refl
+-                          smoke_all_prom_empty1)
++                        (kStep_getModify smokeMemR [ smokeMsg ] _ _ _ _ _ refl
++                          smoke_all_prom_emptyR)
+                         (
+                           -- 11. resume -> ready smokeU5 zeroViews
+-                          kStep_resume smokeMem1 [ smokeMsg ] _ _ _ smokeU5
+-                          smoke_all_prom_empty1))))))))))
++                          kStep_resume smokeMemR [ smokeMsg ] _ _ _ smokeU5
++                          smoke_all_prom_emptyR))))))))))
+ 
+ -- Final memory after second `SVC #0` (`Memory-clearExcl` on `smokeMem1`).
+ pub smokeMem2 : Memory ℕ
+-smokeMem2 = Memory-clearExcl ⦃d = native.Decide.ℕ_discrete⦄ smokeMem1 (Agent-thread 0)
++smokeMem2 = Memory-clearExcl ⦃d = native.Decide.ℕ_discrete⦄ smokeMemR (Agent-thread 0)
+ 
+ pub smoke_all_prom_empty2 : (ag : Agent ℕ) → (get smokeMem2.local ag).prom ≡ []
+ unfolding smokeMem2
+-smoke_all_prom_empty2 = allPromEmpty_clearExcl (Agent-thread 0) smoke_all_prom_empty1
++smoke_all_prom_empty2 = allPromEmpty_clearExcl (Agent-thread 0) smoke_all_prom_emptyR
+ 
+ pub smoke_prom_empty2 : (get smokeMem2.local (Agent-thread 0)).prom ≡ []
+ smoke_prom_empty2 = smoke_all_prom_empty2 (Agent-thread 0)
+@@ -1682,24 +1723,37 @@ smoke_end_to_end =
+         }) =
+       unfold smokeMem1 in rw (hSvc1, smoke_svcViews_zero) at r5 in
+     let r6 =
+-      smoke_step_plain smokeMem1 [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU5
++      smoke_step_plain smokeMemR [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU5
+         smokeU6 zeroViews zeroViews 0x40008C (0xD2800000 # 32)
+-        (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl)
+-        (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl) smoke_all_prom_empty1
+-        (unfold smokeU5 smokeU4Svc in refl) omega omega
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        smoke_all_prom_emptyR (unfold smokeU5 smokeU4Svc in refl) omega omega
+         (unfold unfoldAll smokeMsg smokeElfBytes smokeElf smokeSeg in refl) smoke_isa_6 in
+     let r7 =
+-      smoke_step_plain smokeMem1 [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU6
++      smoke_step_plain smokeMemR [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU6
+         smokeU7 zeroViews zeroViews 0x400090 (0xD2800BC8 # 32)
+-        (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl)
+-        (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl) smoke_all_prom_empty1
+-        (unfold smokeU6 in refl) omega omega
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        smoke_all_prom_emptyR (unfold smokeU6 in refl) omega omega
+         (unfold unfoldAll smokeMsg smokeElfBytes smokeElf smokeSeg in refl) smoke_isa_7 in
+     let r8 =
+-      smoke_step_svc smokeMem1 [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU7
+-        zeroViews 0x400094 (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl)
+-        (unfold smokeMem1 smokeMem0 Memory-clearExcl Memory-init in refl) smoke_all_prom_empty1
+-        (unfold smokeU7 in refl) omega omega
++      smoke_step_svc smokeMemR [ smokeMsg ] [ smokeWriteReqEvent, smokeWriteReplyEvent ] smokeU7
++        zeroViews 0x400094
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        (unfold smokeMemR smokeMemS smokeMem1 smokeMem0 syncMem syncThreadView Memory-clearExcl
++            Memory-init in
++          refl)
++        smoke_all_prom_emptyR (unfold smokeU7 in refl) omega omega
+         (unfold unfoldAll smokeMsg smokeElfBytes smokeElf smokeSeg in refl) smoke_isa_8 in
+     let hSvc2 : svcContext (record {
+       user = smokeU7;
+@@ -1716,7 +1770,7 @@ smoke_end_to_end =
+           machine = record {
+             threads = [ ready smokeU7 zeroViews ];
+             kernel = smokeKernelState;
+-            mem = smokeMem1;
++            mem = smokeMemR;
+             status = none;
+           };
+           world = [ smokeMsg ];
+diff --git a/aarch64-user/AArch64User/Proofs/Subset.antt b/aarch64-user/AArch64User/Proofs/Subset.antt
+index b5ac8de..a4c003e 100644
+--- a/aarch64-user/AArch64User/Proofs/Subset.antt
++++ b/aarch64-user/AArch64User/Proofs/Subset.antt
+@@ -50,7 +50,7 @@ from AArch64User.Machine.Step use
+     Activity, KernelAnswer, KernelStep, NoDanglingPromises, SampleSource-req, SeqCertify, Step,
+     StepLabel, UserAnswer, UserCertify, UserMachine-afterAct, UserMachine-afterExec,
+     UserMachine-afterFork, UserMachine-copyingTo, UserStep, applyCopyOut, clearExclThreads,
+-    clearPrefetched, drainMem, flushCodeMem, userStepAnswer, userStepCert
++    clearPrefetched, drainMem, flushCodeMem, syncMem, userStepAnswer, userStepCert
+ from AArch64User.Machine.Subset use
+     CertBase, CertWithin, Prog-SameSubset, SeqCertPrefix, Thread-NotInsnStuck, Thread-SameSubset,
+     UserCertPrefix, UserMachine-SameSubset, fetchCont
+@@ -2628,29 +2628,39 @@ KernelAnswer_under {K = K} {s₁ = s₁} {s₂ = s₂} {i = i} hW
+     (t₁, KernelAnswer.exec y (rw hK loads) (rw hM clean) cleared hND₁,
+       unfold UserMachine-afterExec in
+         UserMachine-SameSubset_mk refl (sym hMemEq) (UserMachine-SameSubset_status hW) (hW.1, hW.2))
+-KernelAnswer_under hW KernelAnswer.notify = (_, KernelAnswer.notify, hW)
+-KernelAnswer_under {K = K} {s₁ = s₁} {s₂ = s₂} hW (KernelAnswer.send {f = f} cleared noDangling) =
++KernelAnswer_under {s₁ = s₁} {i = i} hW (KernelAnswer.notify clean) =
++    let hM = UserMachine-SameSubset_mem hW in
++    (record s₁ { mem = syncMem s₁.mem i }, KernelAnswer.notify (rw hM clean),
++      UserMachine-SameSubset_mk (UserMachine-SameSubset_kernel hW) (ap (λ m. syncMem m i) hM)
++        (UserMachine-SameSubset_status hW) (hW.1, hW.2))
++KernelAnswer_under {K = K} {s₁ = s₁} {s₂ = s₂} {i = i} hW
++      (KernelAnswer.send {f = f} clean cleared noDangling) =
+     let hK = UserMachine-SameSubset_kernel hW in
+     let hM = UserMachine-SameSubset_mem hW in
+     let hND0 =
+-      NoDanglingPromises_under K (f s₂.kernel) (clearExclThreads s₂.mem cleared) hW noDangling in
++      NoDanglingPromises_under K (f s₂.kernel) (clearExclThreads (syncMem s₂.mem i) cleared) hW
++        noDangling in
+     let hND1 =
+-      NoDanglingPromises_mem K s₁ (f s₂.kernel) (ap (λ m. clearExclThreads m cleared) (sym hM))
+-        hND0 in
+-    (record s₁ { kernel = f s₁.kernel; mem = clearExclThreads s₁.mem cleared },
+-      KernelAnswer.send cleared
+-        (NoDanglingPromises_next K s₁ (clearExclThreads s₁.mem cleared) (ap f (sym hK)) hND1),
+-      UserMachine-SameSubset_mk (ap f hK) (ap (λ m. clearExclThreads m cleared) hM)
++      NoDanglingPromises_mem K s₁ (f s₂.kernel)
++        (ap (λ m. clearExclThreads (syncMem m i) cleared) (sym hM)) hND0 in
++    (record s₁ { kernel = f s₁.kernel; mem = clearExclThreads (syncMem s₁.mem i) cleared },
++      KernelAnswer.send (rw hM clean) cleared (
++        NoDanglingPromises_next K s₁ (clearExclThreads (syncMem s₁.mem i) cleared) (ap f (sym hK))
++          hND1),
++      UserMachine-SameSubset_mk (ap f hK) (ap (λ m. clearExclThreads (syncMem m i) cleared) hM)
+         (UserMachine-SameSubset_status hW) (hW.1, hW.2))
+-KernelAnswer_under {K = K} {s₁ = s₁} {s₂ = s₂} hW
+-      (KernelAnswer.receive {x = x} admitted cleared noDangling) =
++KernelAnswer_under {K = K} {s₁ = s₁} {s₂ = s₂} {i = i} hW
++      (KernelAnswer.receive {x = x} admitted clean cleared noDangling) =
+     let hK = UserMachine-SameSubset_kernel hW in
+     let hM = UserMachine-SameSubset_mem hW in
+-    let hND0 = NoDanglingPromises_under K x (clearExclThreads s₂.mem cleared) hW noDangling in
+-    let hND₁ = NoDanglingPromises_mem K s₁ x (ap (λ m. clearExclThreads m cleared) (sym hM)) hND0 in
+-    (record s₁ { kernel = x; mem = clearExclThreads s₁.mem cleared },
+-      KernelAnswer.receive (rw hK admitted) cleared hND₁,
+-      UserMachine-SameSubset_mk refl (ap (λ m. clearExclThreads m cleared) hM)
++    let hND0 =
++      NoDanglingPromises_under K x (clearExclThreads (syncMem s₂.mem i) cleared) hW noDangling in
++    let hND₁ =
++      NoDanglingPromises_mem K s₁ x (ap (λ m. clearExclThreads (syncMem m i) cleared) (sym hM))
++        hND0 in
++    (record s₁ { kernel = x; mem = clearExclThreads (syncMem s₁.mem i) cleared },
++      KernelAnswer.receive (rw hK admitted) (rw hM clean) cleared hND₁,
++      UserMachine-SameSubset_mk refl (ap (λ m. clearExclThreads (syncMem m i) cleared) hM)
+         (UserMachine-SameSubset_status hW) (hW.1, hW.2))
+ KernelAnswer_under hW (KernelAnswer.noReply released) =
+     (_, KernelAnswer.noReply (rw (UserMachine-SameSubset_kernel hW) released), hW)
+diff --git a/aarch64-user/AArch64User/Proofs/Unfold.antt b/aarch64-user/AArch64User/Proofs/Unfold.antt
+index ffabf8a..2b4b879 100644
+--- a/aarch64-user/AArch64User/Proofs/Unfold.antt
++++ b/aarch64-user/AArch64User/Proofs/Unfold.antt
+@@ -989,15 +989,15 @@ pub unfolding all = (AArch64_All.all, replicate, Option-to_list, filter_map, fla
+     Machine_Step.byteValueAfter, Machine_Step.bytesAgreeOutside, Machine_Step.clearExclThreads,
+     Machine_Step.clearPrefetched, Machine_Step.drainMem, Machine_Step.fillFrames,
+     Machine_Step.flushCodeMem, Machine_Step.isPagingAbort, Machine_Step.offsetVa,
+-    Machine_Step.syncThreadView, Machine_Step.userRunCert, Machine_Step.userStepAnswer,
+-    Machine_Step.userStepCert, Machine_Step.validPageFaultOffset, Machine_Step.zipLocBytes,
+-    Machine_Subset.fetchCont, Machine_UserConfig.admitsSysReg, Machine_UserConfig.requiredFeatures,
+-    Machine_UserMachine.Agent-thread, Machine_UserMachine.Pins-empty,
+-    Machine_UserMachine.Thread-born, Machine_UserMachine.Thread-entering,
+-    Machine_UserMachine.Thread-isAbsent, Machine_UserMachine.Thread-isRunning,
+-    Machine_UserMachine.Threads-get, Machine_UserMachine.Threads-set, Machine_UserMachine.drained,
+-    Machine_UserMachine.loc, Machine_UserMachine.memAvoids, Machine_UserMachine.memContents,
+-    Machine_UserMachine.memUnseen, Machine_UserMachine.memViewAt, Machine_UserMachine.promEmpty,
+-    Machine_UserMachine.reach, Machine_UserMachine.seenBy, Machine_UserMachine.setThread,
+-    Machine_UserMachine.space, Machine_UserMachine.threadReadMin,
+-    Machine_UserMachine.viewConsistentAt)
++    Machine_Step.syncMem, Machine_Step.syncThreadView, Machine_Step.userRunCert,
++    Machine_Step.userStepAnswer, Machine_Step.userStepCert, Machine_Step.validPageFaultOffset,
++    Machine_Step.zipLocBytes, Machine_Subset.fetchCont, Machine_UserConfig.admitsSysReg,
++    Machine_UserConfig.requiredFeatures, Machine_UserMachine.Agent-thread,
++    Machine_UserMachine.Pins-empty, Machine_UserMachine.Thread-born,
++    Machine_UserMachine.Thread-entering, Machine_UserMachine.Thread-isAbsent,
++    Machine_UserMachine.Thread-isRunning, Machine_UserMachine.Threads-get,
++    Machine_UserMachine.Threads-set, Machine_UserMachine.drained, Machine_UserMachine.loc,
++    Machine_UserMachine.memAvoids, Machine_UserMachine.memContents, Machine_UserMachine.memUnseen,
++    Machine_UserMachine.memViewAt, Machine_UserMachine.promEmpty, Machine_UserMachine.reach,
++    Machine_UserMachine.seenBy, Machine_UserMachine.setThread, Machine_UserMachine.space,
++    Machine_UserMachine.threadReadMin, Machine_UserMachine.viewConsistentAt)

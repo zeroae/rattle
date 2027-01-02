@@ -120,7 +120,7 @@ Mirroring x86-64's 7-crate factoring inside `rattle/compiler/backend/refinement/
   - **`strays` is easy for fetches.** `MayMap` needs a refused lookup, so a thread whose `pc` is in mapped text can't stray. It has to be shown of reachable states only.
   - **`act` covers every act that the kernel accepts**, also those that our world rules out. Only `fileAccess` writes memory, and only to frames of mapped files. So `Data` has to contain those.
   - **`Holds` can't speak of memory**, but what it needs of a pending call (no `PROT_EXEC`) may be taken from `Reachable`, which `program` and `kernel` give.
-  - **`aarch64_subset_notInsnStuck` is less trivial than step 2 says.** It needs `Prog-NotInsnStuck (execInstr cpu w instr r)` for each instruction, and upstream proves that for none yet. [antt-aarch64#289](https://github.com/zeroae/antt-aarch64/issues/289) asks for it once, for all.
+  - **`aarch64_subset_notInsnStuck` is less trivial than step 2 says.** It needs `Prog-NotInsnStuck (execInstr cpu w instr r)` for each instruction, a walk through the whole semantics. Upstream has that walk since [antt-aarch64#291](https://github.com/zeroae/antt-aarch64/pull/291): `RunsWithin_of_neverInsnStuck`, under a condition that computes (`Instr-NeverInsnStuck`) and is `Unit` but for hints, `MSR (register)` and `MSR (immediate)`. So one case split over `aarch64_subset` is left to us. Check 13 of upstream's `Proofs/Consumer.antt` does it for a subset much like ours, on every core of a valid host, and can be copied.
   - There is no `CertWithin_mono`: the theorem holds for any larger set, so nothing needs it.
 
 ### 2.2 `KeepsToSubset`

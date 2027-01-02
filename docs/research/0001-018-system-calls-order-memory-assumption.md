@@ -22,7 +22,7 @@
 
 ## 1. The change to the model
 
-This section and the patch cover `send`, `receive` and `notify`. §2 has the other three rules, which were added later and are being built in antt-aarch64#264.
+This section and the patch cover `send`, `receive` and `notify`. §2 has the other three rules, which were added later. All six are on upstream's `main` since antt-aarch64#281.
 
 `drainMem` (`Machine/Step.antt:125`) moves the thread's views and also raises `dcCvau`, as if every data cache had been cleaned. The new function does the first part only:
 
@@ -81,7 +81,7 @@ That is about 360 added and 140 removed lines. No statement in `Theorems` or `Pr
 3. Thread 0's `started` notice enters the trace, and `clone` returns.
 4. Thread 0's `LDAR x` can still give 0.
 
-It takes a `clone` with neither `CLONE_PARENT_SETTID` nor `CLONE_CHILD_SETTID`, since with either the kernel's code drains again before it returns (`spawnParentSettid` and `spawnChildSettid` in `Linux/Fork.antt`). Rattle's runtime calls it with flags `0x50f00`, which have neither. So the owner decided that these three rules apply `syncMem` to the caller too, with the same premise `prom ≡ []`. What they do for the new thread stays. This isn't proved yet.
+It takes a `clone` with neither `CLONE_PARENT_SETTID` nor `CLONE_CHILD_SETTID`, since with either the kernel's code drains again before it returns (`spawnParentSettid` and `spawnChildSettid` in `Linux/Fork.antt`). Rattle's runtime calls it with flags `0x50f00`, which have neither. So the owner decided that these three rules apply `syncMem` to the caller too, with the same premise `prom ≡ []`. What they do for the new thread stays. Upstream now proves it: `ldar_after_clone` and `answer_synchronizes` in `Proofs/SyscallOrder.antt` ([antt-aarch64#281](https://github.com/zeroae/antt-aarch64/pull/281), merged on 2027-01-02).
 
 **Rules that stay as they are.** `noReply` and `reread` carry no event. `exec` already runs `drainMem` for its caller. `getModifyNotify` (719), which is new since 0.1.0, appends a notice as well. It is used only as a process ends (`endProcess` in `Linux/Exit.antt`), after a drain and by a thread that never runs user code again.
 
